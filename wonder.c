@@ -44,6 +44,10 @@ static int overlaps(struct box a, struct box b)
 {
     return a.l<b.r && a.r>b.l && a.t<b.b && a.b>b.t;
 }
+static struct box intersection(struct box a, struct box b)
+{
+    return box(max(a.l,b.l),max(a.t,b.t),min(a.r,b.r),min(a.b,b.b));
+}
 static struct box span(struct box a, struct box b)
 {
     return box(min(a.l,b.l),min(a.t,b.t),max(a.r,b.r),max(a.b,b.b));
@@ -276,57 +280,93 @@ static void redraw(struct frame old,struct frame now)
     if(old.tgt!=now.tgt)paint(bankbox(),now);
 }
 
-#ifndef RASTER_TEST
 static int cw,ch,px,py,side,notice_ticks;
 static char notice[28], panel_old[7][36];
 static unsigned panel_valid;
-static void text_row(int row,char *s,int title)
+static void fill_box(struct box q,int c)
 {
-    unsigned marker=1U<<row;
-    if((panel_valid&marker) && !strcmp(panel_old[row],s))return;
-    strcpy(panel_old[row],s);panel_valid|=marker;
-    GrSetGCForeground(gc,rgb[side&&rich?C_BLUE:C_BLACK]);
-    GrFillRect(win,gc,px,py+14*row,cw-px-(side?2:0),14);
-    GrSetGCForeground(gc,rgb[title&&rich?C_GOLD:C_WHITE]);
+    if(q.l>=q.r || q.t>=q.b)return;
+    GrSetGCForeground(gc,rgb[c]);
+    GrFillRect(win,gc,q.l,q.t,q.r-q.l,q.b-q.t);
+}
+static struct box row_box(int row)
+{
+    int top=py+14*row;
+    return box(px,top,cw-(side?2:0),min(top+14,side?ch-2:y0));
+}
+static void row_label(int row,const char *s,int c)
+{
+    if(!*s)return;
+    GrSetGCForeground(gc,rgb[c]);
     GrSetGCUseBackground(gc,GR_FALSE);
-    GrText(win,gc,px,py+14*row,s,(int)strlen(s),GR_TFASCII|GR_TFTOP);
+    GrText(win,gc,px,py+14*row,(void *)s,(int)strlen(s),GR_TFASCII|GR_TFTOP);
     GrSetGCUseBackground(gc,GR_TRUE);
 }
-static void panel(void)
+static void text_row(int row,char *s,int title,const struct box *damage)
+{
+    unsigned marker=1U<<row;
+    struct box bounds=row_box(row);
+    if(damage) {
+        if(!overlaps(bounds,*damage))return;
+        bounds=intersection(bounds,*damage);
+    } else if((panel_valid&marker) && !strcmp(panel_old[row],s))return;
+    strcpy(panel_old[row],s);panel_valid|=marker;
+    fill_box(bounds,side&&rich?C_BLUE:C_BLACK);
+    /* Tiny Nano-X has no client GC clipping; an exposed text row redraws
+     * its transparent glyphs, but never clears the rest of the row. */
+    row_label(row,s,title&&rich?C_GOLD:C_WHITE);
+}
+static void panel(const struct box *damage)
 {
     char s[36],*m=notice;
     if(paused)m="PAUSED - P";
     else if(!notice_ticks)m=state==ST_OVER?"SPACE: NEW GAME":state==ST_LANE?"SPACE: PLUNGER":"";
     if(side) {
-        text_row(0,"WONDERLAND",1);text_row(1,"ROYAL PINBALL",1);
-        sprintf(s,"SCORE %ld",score);text_row(2,s,0);
+        text_row(0,"WONDERLAND",1,damage);text_row(1,"ROYAL PINBALL",1,damage);
+        sprintf(s,"SCORE %ld",score);text_row(2,s,0,damage);
         if(state==ST_OVER)strcpy(s,"GAME OVER");
         else sprintf(s,"BALL %d OF %d",ballnum,BALLS_PER_GAME);
-        text_row(3,s,0);
-        sprintf(s,"HIGH %ld",best);text_row(4,s,0);
-        sprintf(s,"BONUS %d  X%d",bonus,mult);text_row(5,s,0);
-        text_row(6,m,0);
+        text_row(3,s,0,damage);
+        sprintf(s,"HIGH %ld",best);text_row(4,s,0,damage);
+        sprintf(s,"BONUS %d  X%d",bonus,mult);text_row(5,s,0,damage);
+        text_row(6,m,0,damage);
     } else {
         sprintf(s,"%ld  B%d  X%d",score,ballnum,mult);
-        text_row(0,s,0);text_row(1,m,0);
+        text_row(0,s,0,damage);text_row(1,m,0,damage);
     }
 }
-static void repaint(void)
+static void repair(struct box damage)
 {
-    paint(box(0,0,w,h),snapshot());
-    if(side){
-        GrSetGCForeground(gc,rgb[rich?C_GOLD:C_WHITE]);
-        GrFillRect(win,gc,px-2,0,cw-px+2,ch);
-        GrSetGCForeground(gc,rgb[rich?C_BLUE:C_BLACK]);
-        GrFillRect(win,gc,px,2,cw-px-2,ch-4);
-        GrSetGCForeground(gc,rgb[C_WHITE]);
-        GrSetGCUseBackground(gc,GR_FALSE);
-        GrText(win,gc,px,py+14*8,"A / L: FLIP",(int)sizeof("A / L: FLIP")-1,GR_TFASCII|GR_TFTOP);
-        GrText(win,gc,px,py+14*9,"P: PAUSE   Q: QUIT",(int)sizeof("P: PAUSE   Q: QUIT")-1,GR_TFASCII|GR_TFTOP);
-        GrSetGCUseBackground(gc,GR_TRUE);
+    int edge=rich?C_GOLD:C_WHITE;
+    struct box q=intersection(damage,box(x0,y0,x0+w,y0+h));
+    paint(box(q.l-x0,q.t-y0,q.r-x0,q.b-y0),snapshot());
+    if(side && overlaps(damage,box(px-2,0,cw,ch))) {
+        fill_box(intersection(damage,box(px-2,0,cw,2)),edge);
+        fill_box(intersection(damage,box(px-2,ch-2,cw,ch)),edge);
+        fill_box(intersection(damage,box(px-2,2,px,ch-2)),edge);
+        fill_box(intersection(damage,box(cw-2,2,cw,ch-2)),edge);
+        /* The seven changing rows supply their own clipped backdrop. */
+        fill_box(intersection(damage,box(px,py+14*7,cw-2,ch-2)),rich?C_BLUE:C_BLACK);
+        if(overlaps(damage,row_box(8)))row_label(8,"A / L: FLIP",C_WHITE);
+        if(overlaps(damage,row_box(9)))row_label(9,"P: PAUSE   Q: QUIT",C_WHITE);
     }
-    panel_valid=0;panel();
+    if(overlaps(damage,box(px,py,cw,side?py+14*7:y0)))panel(&damage);
 }
+static void expose(const GR_EVENT_EXPOSURE *e)
+{
+    long r=(long)e->x+e->width,b=(long)e->y+e->height;
+    if(e->width<=0 || e->height<=0 || r<=0 || b<=0 || e->x>=cw || e->y>=ch)return;
+    repair(box(max(0,e->x),max(0,e->y),r>cw?cw:(int)r,b>ch?ch:(int)b));
+}
+static void set_paused(int next)
+{
+    struct frame old;
+    if(paused==next)return;
+    old=snapshot();paused=next;
+    if(paused){setflip(0,0);setflip(1,0);cancelplunger();}
+    redraw(old,snapshot());panel(NULL);
+}
+#ifndef RASTER_TEST
 static unsigned long clock_ms(void)
 {
     struct timeval tv;
@@ -343,14 +383,14 @@ static void advance(void)
     if(ev&EV_MULT){sprintf(notice,"MULTIPLIER X%d",mult);notice_ticks=36;}
     if((ev&EV_DRAIN)&&lastbonus>0){sprintf(notice,"BONUS %ld",lastbonus);notice_ticks=45;}
     if((ev&(EV_SAVE|EV_MULT|EV_DRAIN|EV_SCORE|EV_TARGET|EV_LANE|EV_OVER|EV_LAUNCH)) || !notice_ticks)
-        panel();
+        panel(NULL);
 }
 static void bench(int full)
 {
     unsigned i;
     unsigned long begin;
     reset();setplunger(1);setplunger(0);setplunger(1);
-    repaint();GrGetFocus();
+    repair(box(0,0,cw,ch));GrGetFocus();
     areas=pixels_sent=0;begin=clock_ms();
     for(i=0;i<64;++i) {
         if(i==15)setplunger(0);
@@ -383,11 +423,10 @@ static void gameplay(int hold)
              * event before starting another tick so Q and Pause remain usable. */
             GrGetNextEventTimeout(&e,GR_TIMEOUT_POLL);
         } else GrGetNextEventTimeout(&e,next-now);
-        if(e.type==GR_EVENT_TYPE_EXPOSURE){repaint();continue;}
+        if(e.type==GR_EVENT_TYPE_EXPOSURE){expose(&e.exposure);continue;}
         if(e.type==GR_EVENT_TYPE_CLOSE_REQ)return;
         if(e.type==GR_EVENT_TYPE_FOCUS_OUT){
-            setflip(0,0);setflip(1,0);cancelplunger();l=r=s=0;paused=1;
-            repaint();continue;
+            set_paused(1);l=r=s=0;continue;
         }
         if(e.type!=GR_EVENT_TYPE_KEY_DOWN && e.type!=GR_EVENT_TYPE_KEY_UP)continue;
         down=e.type==GR_EVENT_TYPE_KEY_DOWN;
@@ -395,9 +434,9 @@ static void gameplay(int hold)
         key=e.keystroke.ch;
         if(down&&(key==27||key=='q'||key=='Q'))return;
         if(down&&(key=='p'||key=='P')){
-            paused=!paused;
-            if(paused){setflip(0,0);setflip(1,0);cancelplunger();l=r=s=0;}
-            repaint();continue;
+            set_paused(!paused);
+            if(paused)l=r=s=0;
+            continue;
         }
         if(paused)continue;
         if(key=='a'||key=='A'||key==MWKEY_LEFT){setflip(1,down);if(!hold)l=5;}
@@ -406,7 +445,7 @@ static void gameplay(int hold)
             struct frame old=snapshot();
             setplunger(down);
             if(!hold)s=state==ST_LANE&&charge>=0?10:2;
-            redraw(old,snapshot());panel();
+            redraw(old,snapshot());panel(NULL);
         }
     }
 }
@@ -451,7 +490,8 @@ int main(int argc,char **argv)
     GrSelectEvents(win,GR_EVENT_MASK_EXPOSURE|GR_EVENT_MASK_KEY_DOWN|
                    GR_EVENT_MASK_KEY_UP|GR_EVENT_MASK_CLOSE_REQ|GR_EVENT_MASK_FOCUS_OUT);
     GrMapWindow(win);GrSetFocus(win);
-    if(run)bench(run==2);else {repaint();gameplay(hold);}
+    /* Mapping generates the initial exposure. Do not paint it twice. */
+    if(run)bench(run==2);else gameplay(hold);
     GrDestroyGC(gc);GrDestroyWindow(win);GrClose();
     return 0;
 }
