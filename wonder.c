@@ -379,9 +379,10 @@ static void gameplay(int hold)
                 advance();
             }
             next=now+STEP_MS;
-            continue;
-        }
-        GrGetNextEventTimeout(&e,next-now);
+            /* A slow display can overrun a tick. Always service one input
+             * event before starting another tick so Q and Pause remain usable. */
+            GrGetNextEventTimeout(&e,GR_TIMEOUT_POLL);
+        } else GrGetNextEventTimeout(&e,next-now);
         if(e.type==GR_EVENT_TYPE_EXPOSURE){repaint();continue;}
         if(e.type==GR_EVENT_TYPE_CLOSE_REQ)return;
         if(e.type==GR_EVENT_TYPE_FOCUS_OUT){
