@@ -1,0 +1,31 @@
+CC = ia16-elf-gcc
+HOSTCC ?= cc
+OUT ?= build
+CFLAGS = -Os -std=gnu89 -march=i8086 -mtune=i8086 -mcmodel=small -melks-libc -Wall -Wextra
+all: $(OUT)/wonder $(OUT)/physics-test-elks
+
+$(OUT)/wonder: wonder.c art.h physics.h $(MW)/lib/libnano-X.a
+	mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -DELKS=1 -I$(MW)/include -maout-heap=0x800 -maout-stack=0x800 \
+		wonder.c $(MW)/lib/libnano-X.a -o $@
+
+$(OUT)/physics-test-elks: physics_test.c physics.h
+	mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -DHOSTMAIN -DNATIVEELKS -maout-heap=0x800 -maout-stack=0x800 physics_test.c -o $@
+
+$(OUT)/physics-test-host: physics_test.c physics.h
+	mkdir -p $(OUT)
+	$(HOSTCC) -O2 -std=gnu89 -Wall -Wextra -DHOSTMAIN physics_test.c -o $@
+
+.PHONY: all
+
+test: $(OUT)/physics-test-host $(OUT)/raster-test
+	$(OUT)/physics-test-host
+	$(OUT)/raster-test
+
+$(OUT)/raster-test: raster_test.c wonder.c art.h physics.h
+	mkdir -p $(OUT)
+	$(HOSTCC) -O2 -std=gnu89 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable \
+		-I$(MW)/include raster_test.c -o $@
+
+.PHONY: test

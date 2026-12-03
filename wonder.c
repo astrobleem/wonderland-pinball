@@ -1,0 +1,457 @@
+/* Native ELKS/Nano-X adaptation of the enhanced Wonderland Royal Pinball. */
+#include <stdio.h>
+#include <string.h>
+#include <sys/time.h>
+#include "nano-X.h"
+#include "physics.h"
+
+#define MAXW 160
+#define MAXH 244
+#define BAND 8
+#define STEP_MS 55UL
+#define NONE (-1)
+enum { C_BLACK, C_WHITE, C_BLUE, C_RED, C_GOLD, C_CYAN, C_WINE, C_COURT };
+static const GR_COLOR rgb[] = {
+    GR_RGB(0,0,0), GR_RGB(255,255,255), GR_RGB(0,0,128), GR_RGB(255,0,0),
+    GR_RGB(255,255,0), GR_RGB(0,255,255), GR_RGB(128,0,0), GR_RGB(0,128,128)
+};
+struct pt { int x,y; };
+struct box { int l,t,r,b; };           /* right and bottom excluded */
+struct frame { int x,y,la,ra,pln,lan,tgt,on; };
+static int w,h,rich,paused;
+static unsigned sxq[TABLE_W+1], syq[TABLE_H+1];
+static int lx[FLIP_STEPS],rx[FLIP_STEPS],ty[FLIP_STEPS];
+static struct box clip;
+static unsigned char plate[(MAXW/2)*MAXH];  /* 19.1 KiB worst case, four bits/px */
+static unsigned char buf[MAXW*BAND];
+static int in_plate, stride, contour, fill, stroke=1, cursorx,cursory;
+static GR_WINDOW_ID win;
+static GR_GC_ID gc;
+static unsigned long areas, pixels_sent;
+static int x0,y0;
+static unsigned bandpitch;
+static int min(int a,int b) {return a<b?a:b;}
+static int max(int a,int b) {return a>b?a:b;}
+#define UX(q) ((int)sxq[(q)])
+#define UY(q) ((int)syq[(q)])
+
+static struct box box(int l,int t,int r,int b)
+{
+    struct box q;
+    q.l=l;q.t=t;q.r=r;q.b=b;return q;
+}
+static int overlaps(struct box a, struct box b)
+{
+    return a.l<b.r && a.r>b.l && a.t<b.b && a.b>b.t;
+}
+static struct box span(struct box a, struct box b)
+{
+    return box(min(a.l,b.l),min(a.t,b.t),max(a.r,b.r),max(a.b,b.b));
+}
+static void dot(int x,int y,int c)
+{
+    unsigned p;
+    if(x<clip.l||x>=clip.r||y<clip.t||y>=clip.b) return;
+    if(in_plate) {
+        p=(unsigned)y*(unsigned)stride+((unsigned)x>>1);
+        if(x&1) plate[p]=(plate[p]&15)|(c<<4);
+        else plate[p]=(plate[p]&240)|c;
+    } else buf[(y-clip.t)*bandpitch+x-clip.l]=(unsigned char)c;
+}
+static void rect(int l,int t,int r,int b,int c)
+{
+    int x,y;
+    if(c==NONE) return;
+    l=max(l,clip.l);r=min(r,clip.r);t=max(t,clip.t);b=min(b,clip.b);
+    for(y=t;y<b;++y)for(x=l;x<r;++x)dot(x,y,c);
+}
+static void segment(int x,int y,int xx,int yy,int c)
+{
+    int dx=xx>x?xx-x:x-xx, dy=yy>y?y-yy:yy-y;
+    int ds=x<xx?1:-1, dt=y<yy?1:-1, err=dx+dy, e;
+    if(c==NONE || !overlaps(clip,box(min(x,xx)-stroke/2,min(y,yy)-stroke/2,
+        max(x,xx)+stroke,max(y,yy)+stroke))) return;
+    for(;;){
+        if(stroke==1) dot(x,y,c);
+        else rect(x-stroke/2,y-stroke/2,x-stroke/2+stroke,y-stroke/2+stroke,c);
+        if(x==xx && y==yy) return;
+        e=2*err;
+        if(e>=dy){err+=dy;x+=ds;}
+        if(e<=dx){err+=dx;y+=dt;}
+    }
+}
+static void move_to(int x,int y) {cursorx=x;cursory=y;}
+static void line_to(int x,int y)
+{
+    segment(cursorx,cursory,x,y,contour);move_to(x,y);
+}
+static void polygon(const struct pt *p,int n)
+{
+    int x[16],i,j,k,count,z,y,top,bottom;
+    top=bottom=p[0].y;
+    for(i=1;i<n;++i){top=min(top,p[i].y);bottom=max(bottom,p[i].y);}
+    if(fill!=NONE)for(y=top;y<bottom;++y){
+        count=0;
+        for(i=0,j=n-1;i<n;j=i++){
+            if((p[i].y>y)==(p[j].y>y)) continue;
+            z=p[j].x+(int)((long)(y-p[j].y)*(p[i].x-p[j].x)/(p[i].y-p[j].y));
+            for(k=count;k>0 && x[k-1]>z;--k)x[k]=x[k-1];
+            x[k]=z;++count;
+        }
+        for(i=0;i+1<count;i+=2)rect(x[i],y,x[i+1]+1,y+1,fill);
+    }
+    if(contour!=NONE)for(i=0,j=n-1;i<n;j=i++)segment(p[j].x,p[j].y,p[i].x,p[i].y,contour);
+}
+static void ellipse(int l,int t,int r,int b)
+{
+    int x,y,dx,dy,lo,hi;
+    long ww=(long)(r-l-1)*(r-l-1), hh=(long)(b-t-1)*(b-t-1);
+    for(y=t;y<b;++y){
+        dy=2*y-t-b+1;lo=r;hi=l-1;
+        for(x=l;x<r;++x) {
+            dx=2*x-l-r+1;
+            if((long)dx*dx*hh+(long)dy*dy*ww<=ww*hh){lo=min(lo,x);hi=x;}
+        }
+        if(lo>hi){lo=hi=(l+r-1)/2;}
+        if(fill!=NONE)rect(lo,y,hi+1,y+1,fill);
+        if(contour!=NONE){
+            if(y==t || y==b-1)rect(lo,y,hi+1,y+1,contour);
+            else {dot(lo,y,contour);dot(hi,y,contour);}
+        }
+    }
+}
+#include "art.h"
+
+static int scaled(int q,const unsigned *axis,int maxq)
+{
+    int i,f;
+    if(q<=0)return 0;
+    i=q/Q;if(i>=maxq)return axis[maxq];
+    f=q-i*Q;
+    return axis[i]+((axis[i+1]-axis[i])*f+Q/2)/Q;
+}
+static void layout(int width,int height,int color)
+{
+    int i;
+    w=width;h=height;rich=color;
+    stride=(w+1)/2;
+    for(i=0;i<=TABLE_W;++i)sxq[i]=(unsigned)((long)i*(w-1)/TABLE_W);
+    for(i=0;i<=TABLE_H;++i)syq[i]=(unsigned)((long)i*(h-1)/TABLE_H);
+    for(i=0;i<FLIP_STEPS;++i) {
+        lx[i]=scaled(LPIV_X*Q+flipdx[i],sxq,TABLE_W);
+        rx[i]=scaled(RPIV_X*Q-flipdx[i],sxq,TABLE_W);
+        ty[i]=scaled(PIV_Y*Q+flipdy[i],syq,TABLE_H);
+    }
+    memset(plate,0,(size_t)stride*h);
+    clip=box(0,0,w,h);in_plate=1;
+    draw_static();
+    in_plate=0;
+}
+static struct frame snapshot(void)
+{
+    struct frame f;
+    f.x=scaled(bx,sxq,TABLE_W);f.y=scaled(by,syq,TABLE_H);
+    f.la=lang;f.ra=rang;f.pln=max(0,charge);
+    f.lan=lanes;f.tgt=targets;f.on=state!=ST_OVER;
+    return f;
+}
+static struct box ballbox(struct frame f)
+{
+    int r=max(1,UX(BALL_R)),s=max(1,UY(BALL_R));
+    return box(f.x-r,f.y-s,f.x+r+1,f.y+s+1);
+}
+static struct box flipbox(int left)
+{
+    return box(UX(left?LPIV_X-3:RPIV_X-25)-1,UY(PIV_Y-13)-1,
+        UX(left?LPIV_X+25:RPIV_X+3)+2,UY(PIV_Y+13)+2);
+}
+static struct box lampbox(void) {return box(UX(52),UY(43),UX(107)+1,UY(47)+1);}
+static struct box bankbox(void) {return box(UX(134)-1,UY(104),UX(134)+1,UY(133)+1);}
+static struct box plungbox(void) {return box(UX(145),UY(235),UX(155)+1,h);}
+static void overlay(struct frame f)
+{
+    int i,l,r,t,b,x,y;
+    struct box q;
+    if(overlaps(clip,lampbox()))for(i=0;i<3;++i){
+        l=UX(lanex[i]-3);r=UX(lanex[i]+3)+1;t=UY(43);b=UY(47)+1;
+        if(f.lan&(1<<i))rect(l,t,r,b,rich?C_GOLD:C_WHITE);
+        else {
+            rect(l,t,r,t+1,C_WHITE);rect(l,b-1,r,b,C_WHITE);
+            rect(l,t,l+1,b,C_WHITE);rect(r-1,t,r,b,C_WHITE);
+        }
+    }
+    if(overlaps(clip,bankbox()))for(i=0;i<3;++i)if(!(f.tgt&(1<<i))){
+        x=UX(134);rect(x-1,UY(104+10*i),x+1,UY(113+10*i)+1,rich?C_RED:C_WHITE);
+    }
+    if(overlaps(clip,plungbox())){
+        y=UY(236)+(UY(242)-UY(236))*f.pln/CHARGE_MAX;
+        x=UX(150);segment(x,y,x,UY(244),rich?C_GOLD:C_WHITE);
+        rect(UX(146),y,UX(155)+1,y+2,C_WHITE);
+    }
+    if(overlaps(clip,flipbox(1))){
+        x=UX(LPIV_X);y=UY(PIV_Y);
+        segment(x,y,lx[f.la],ty[f.la],C_WHITE);
+        segment(x,y+1,lx[f.la],ty[f.la]+1,rich?C_CYAN:C_WHITE);
+    }
+    if(overlaps(clip,flipbox(0))){
+        x=UX(RPIV_X);y=UY(PIV_Y);
+        segment(x,y,rx[f.ra],ty[f.ra],C_WHITE);
+        segment(x,y+1,rx[f.ra],ty[f.ra]+1,rich?C_CYAN:C_WHITE);
+    }
+    q=ballbox(f);
+    if(f.on && overlaps(clip,q)) {
+        rect(q.l,q.t+1,q.r,q.b-1,C_WHITE);
+        rect(q.l+1,q.t,q.r-1,q.b,C_WHITE);
+        dot(f.x,f.y,rich?C_GOLD:C_WHITE);
+    }
+}
+/* Tiny Nano-X has no GrArea. Render one monochrome mask per used color,
+ * with a single opaque pass followed by transparent color passes. */
+#ifdef RASTER_TEST
+static void present(int x,int y,int width,int height);
+#else
+static void present(int x,int y,int width,int height)
+{
+    static GR_BITMAP bits[((MAXW+15)/16)*BAND];
+    unsigned colors=0;
+    int i,j,c,words=(width+15)/16,first=-1,bg=-1;
+    for(i=0;i<width*height;++i)colors|=1U<<buf[i];
+    for(c=0;c<8;++c)if(colors&(1U<<c)){
+        if(bg<0)bg=c;
+        else if(first<0)first=c;
+    }
+    if(first<0){
+        GrSetGCForeground(gc,rgb[bg]);GrFillRect(win,gc,x,y,width,height);
+        ++areas;return;
+    }
+    GrSetGCBackground(gc,rgb[bg]);
+    GrSetGCUseBackground(gc,GR_TRUE);
+    for(c=first;c<8;++c)if(colors&(1U<<c)){
+        memset(bits,0,(size_t)words*height*sizeof *bits);
+        for(j=0;j<height;++j)for(i=0;i<width;++i)if(buf[j*width+i]==c)
+            bits[j*words+(i>>4)]|=(GR_BITMAP)(0x8000U>>(i&15));
+        GrSetGCForeground(gc,rgb[c]);
+        GrBitmap(win,gc,x,y,width,height,bits);
+        ++areas;
+        if(c==first)GrSetGCUseBackground(gc,GR_FALSE);
+    }
+    GrSetGCUseBackground(gc,GR_TRUE);
+}
+#endif
+static void paint(struct box q,struct frame f)
+{
+    int x,y,bot;
+    unsigned char byte;
+    const unsigned char *row;
+    unsigned char *dst;
+    q.l=max(0,q.l);q.t=max(0,q.t);q.r=min(w,q.r);q.b=min(h,q.b);
+    if(q.l>=q.r||q.t>=q.b)return;
+    bandpitch=q.r-q.l;
+    for(bot=q.t;bot<q.b;bot=clip.b) {
+        clip=box(q.l,bot,q.r,min(bot+BAND,q.b));dst=buf;
+        for(y=clip.t;y<clip.b;++y){
+            row=plate+(unsigned)y*stride;
+            for(x=clip.l;x<clip.r;++x){
+                byte=row[(unsigned)x>>1];
+                *dst++=x&1?byte>>4:byte&15;
+            }
+        }
+        overlay(f);
+        present(x0+clip.l,y0+clip.t,bandpitch,clip.b-clip.t);
+        pixels_sent+=(unsigned long)bandpitch*(clip.b-clip.t);
+    }
+}
+static void redraw(struct frame old,struct frame now)
+{
+    if(old.x!=now.x||old.y!=now.y||old.on!=now.on) {
+        /* A new game/drain jumps far. Two little rectangles beat a big union. */
+        struct box a=ballbox(old),b=ballbox(now);
+        if(old.on && now.on && overlaps(a,b))paint(span(a,b),now);
+        else {if(old.on)paint(a,now);if(now.on)paint(b,now);}
+    }
+    if(old.la!=now.la)paint(flipbox(1),now);
+    if(old.ra!=now.ra)paint(flipbox(0),now);
+    if(old.pln!=now.pln)paint(plungbox(),now);
+    if(old.lan!=now.lan)paint(lampbox(),now);
+    if(old.tgt!=now.tgt)paint(bankbox(),now);
+}
+
+#ifndef RASTER_TEST
+static int cw,ch,px,py,side,notice_ticks;
+static char notice[28], panel_old[7][36];
+static unsigned panel_valid;
+static void text_row(int row,char *s,int title)
+{
+    unsigned marker=1U<<row;
+    if((panel_valid&marker) && !strcmp(panel_old[row],s))return;
+    strcpy(panel_old[row],s);panel_valid|=marker;
+    GrSetGCForeground(gc,rgb[side&&rich?C_BLUE:C_BLACK]);
+    GrFillRect(win,gc,px,py+14*row,cw-px-(side?2:0),14);
+    GrSetGCForeground(gc,rgb[title&&rich?C_GOLD:C_WHITE]);
+    GrSetGCUseBackground(gc,GR_FALSE);
+    GrText(win,gc,px,py+14*row,s,(int)strlen(s),GR_TFASCII|GR_TFTOP);
+    GrSetGCUseBackground(gc,GR_TRUE);
+}
+static void panel(void)
+{
+    char s[36],*m=notice;
+    if(paused)m="PAUSED - P";
+    else if(!notice_ticks)m=state==ST_OVER?"SPACE: NEW GAME":state==ST_LANE?"SPACE: PLUNGER":"";
+    if(side) {
+        text_row(0,"WONDERLAND",1);text_row(1,"ROYAL PINBALL",1);
+        sprintf(s,"SCORE %ld",score);text_row(2,s,0);
+        if(state==ST_OVER)strcpy(s,"GAME OVER");
+        else sprintf(s,"BALL %d OF %d",ballnum,BALLS_PER_GAME);
+        text_row(3,s,0);
+        sprintf(s,"HIGH %ld",best);text_row(4,s,0);
+        sprintf(s,"BONUS %d  X%d",bonus,mult);text_row(5,s,0);
+        text_row(6,m,0);
+    } else {
+        sprintf(s,"%ld  B%d  X%d",score,ballnum,mult);
+        text_row(0,s,0);text_row(1,m,0);
+    }
+}
+static void repaint(void)
+{
+    paint(box(0,0,w,h),snapshot());
+    if(side){
+        GrSetGCForeground(gc,rgb[rich?C_GOLD:C_WHITE]);
+        GrFillRect(win,gc,px-2,0,cw-px+2,ch);
+        GrSetGCForeground(gc,rgb[rich?C_BLUE:C_BLACK]);
+        GrFillRect(win,gc,px,2,cw-px-2,ch-4);
+        GrSetGCForeground(gc,rgb[C_WHITE]);
+        GrSetGCUseBackground(gc,GR_FALSE);
+        GrText(win,gc,px,py+14*8,"A / L: FLIP",(int)sizeof("A / L: FLIP")-1,GR_TFASCII|GR_TFTOP);
+        GrText(win,gc,px,py+14*9,"P: PAUSE   Q: QUIT",(int)sizeof("P: PAUSE   Q: QUIT")-1,GR_TFASCII|GR_TFTOP);
+        GrSetGCUseBackground(gc,GR_TRUE);
+    }
+    panel_valid=0;panel();
+}
+static unsigned long clock_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv,NULL);
+    return (unsigned long)tv.tv_sec*1000UL+(unsigned long)(tv.tv_usec/1000L);
+}
+static void advance(void)
+{
+    struct frame old=snapshot();
+    unsigned ev=tick();
+    redraw(old,snapshot());
+    if(notice_ticks)--notice_ticks;
+    if(ev&EV_SAVE){strcpy(notice,"BALL SAVED");notice_ticks=36;}
+    if(ev&EV_MULT){sprintf(notice,"MULTIPLIER X%d",mult);notice_ticks=36;}
+    if((ev&EV_DRAIN)&&lastbonus>0){sprintf(notice,"BONUS %ld",lastbonus);notice_ticks=45;}
+    if((ev&(EV_SAVE|EV_MULT|EV_DRAIN|EV_SCORE|EV_TARGET|EV_LANE|EV_OVER|EV_LAUNCH)) || !notice_ticks)
+        panel();
+}
+static void bench(int full)
+{
+    unsigned i;
+    unsigned long begin;
+    reset();setplunger(1);setplunger(0);setplunger(1);
+    repaint();GrGetFocus();
+    areas=pixels_sent=0;begin=clock_ms();
+    for(i=0;i<64;++i) {
+        if(i==15)setplunger(0);
+        setflip(1,i%20<6);setflip(0,i%23>15);
+        if(full){tick();paint(box(0,0,w,h),snapshot());}
+        else advance();
+    }
+    GrGetFocus();
+    printf("WONDER %s %lu ms 64 ticks %lu pixels %lu areas; score %ld ball %d hits %u state %d xy %d/%d\n",
+           full?"full":"dirty",clock_ms()-begin,pixels_sent,areas,score,ballnum,hits,state,bx,by);
+    fflush(stdout);
+}
+static void gameplay(int hold)
+{
+    unsigned long next=clock_ms()+STEP_MS,now;
+    int l=0,r=0,s=0,down;
+    GR_KEY key;
+    GR_EVENT e;
+    for(;;){
+        now=clock_ms();
+        if((long)(now-next)>=0) {
+            if(!paused&&(state!=ST_OVER||lang||rang)) {
+                if(l&&!--l)setflip(1,0);
+                if(r&&!--r)setflip(0,0);
+                if(s&&!--s)setplunger(0);
+                advance();
+            }
+            next=now+STEP_MS;
+            continue;
+        }
+        GrGetNextEventTimeout(&e,next-now);
+        if(e.type==GR_EVENT_TYPE_EXPOSURE){repaint();continue;}
+        if(e.type==GR_EVENT_TYPE_CLOSE_REQ)return;
+        if(e.type==GR_EVENT_TYPE_FOCUS_OUT){
+            setflip(0,0);setflip(1,0);cancelplunger();l=r=s=0;paused=1;
+            repaint();continue;
+        }
+        if(e.type!=GR_EVENT_TYPE_KEY_DOWN && e.type!=GR_EVENT_TYPE_KEY_UP)continue;
+        down=e.type==GR_EVENT_TYPE_KEY_DOWN;
+        if(!down&&!hold)continue;
+        key=e.keystroke.ch;
+        if(down&&(key==27||key=='q'||key=='Q'))return;
+        if(down&&(key=='p'||key=='P')){
+            paused=!paused;
+            if(paused){setflip(0,0);setflip(1,0);cancelplunger();l=r=s=0;}
+            repaint();continue;
+        }
+        if(paused)continue;
+        if(key=='a'||key=='A'||key==MWKEY_LEFT){setflip(1,down);if(!hold)l=5;}
+        if(key=='l'||key=='L'||key==MWKEY_RIGHT){setflip(0,down);if(!hold)r=5;}
+        if(key==' '){
+            struct frame old=snapshot();
+            setplunger(down);
+            if(!hold)s=state==ST_LANE&&charge>=0?10:2;
+            redraw(old,snapshot());panel();
+        }
+    }
+}
+int main(int argc,char **argv)
+{
+    GR_SCREEN_INFO si;
+    GR_WM_PROPERTIES wm;
+    int i,width,height,run=0,hold=0,monochrome=0;
+    for(i=1;i<argc;++i){
+        if(!strcmp(argv[i],"--bench"))run=1;
+        else if(!strcmp(argv[i],"--bench-full"))run=2;
+        else if(!strcmp(argv[i],"--hold-keys"))hold=1;
+        else if(!strcmp(argv[i],"--mono"))monochrome=1;
+        else {fprintf(stderr,"usage: wonder [--bench|--bench-full] [--hold-keys] [--mono]\n");return 2;}
+    }
+    if(GrOpen()<0){fprintf(stderr,"wonder: start Nano-X first\n");return 1;}
+    GrGetScreenInfo(&si);
+    if(si.cols<160||si.rows<160){GrClose();return 1;}
+    cw=min(306,si.cols-4);ch=min(244,si.rows-4);
+    height=ch-4;
+    width=(int)(160L*3L*si.cols*height/(244L*4L*si.rows));
+    width=min(MAXW,max(48,width));side=cw-width>=146;
+    if(!side){
+        height-=28;
+        width=(int)(160L*3L*si.cols*height/(244L*4L*si.rows));
+        width=min(cw-4,min(MAXW,max(48,width)));
+    }
+    x0=side?1:(cw-width)/2;y0=side?2:29;
+    px=side?width+5:2;py=2;
+    win=GrNewWindow(GR_ROOT_WINDOW_ID,(si.cols-cw)/2,(si.rows-ch)/2,
+                    cw,ch,0,rgb[C_BLACK],rgb[C_WHITE]);
+    gc=GrNewGC();
+    if(!win||!gc){GrClose();return 1;}
+    memset(&wm,0,sizeof wm);
+    wm.flags=GR_WM_FLAGS_PROPS;
+    wm.props=GR_WM_PROPS_NODECORATE|GR_WM_PROPS_NOAUTOMOVE|
+             GR_WM_PROPS_NOMOVE|GR_WM_PROPS_NORESIZE;
+    GrSetWMProperties(win,&wm);
+    GrSetGCBackground(gc,rgb[C_BLACK]);
+    GrSetGCUseBackground(gc,GR_TRUE);
+    reset();layout(width,height,!monochrome&&si.ncolors>=8);
+    GrSelectEvents(win,GR_EVENT_MASK_EXPOSURE|GR_EVENT_MASK_KEY_DOWN|
+                   GR_EVENT_MASK_KEY_UP|GR_EVENT_MASK_CLOSE_REQ|GR_EVENT_MASK_FOCUS_OUT);
+    GrMapWindow(win);GrSetFocus(win);
+    if(run)bench(run==2);else {repaint();gameplay(hold);}
+    GrDestroyGC(gc);GrDestroyWindow(win);GrClose();
+    return 0;
+}
+#endif
