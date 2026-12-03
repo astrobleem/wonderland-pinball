@@ -1,11 +1,11 @@
 #!/bin/sh
-MODE=VGA
-MOUSE_PORT=/dev/ttyS0
-MOUSE_TYPE=ms
-NXDISPLAY=/tmp/nxsock
-CONSOLE=/dev/tty1
+MODE=${MODE:-VGA}
+MOUSE_PORT=${MOUSE_PORT:-/dev/ttyS0}
+MOUSE_TYPE=${MOUSE_TYPE:-ms}
+NXDISPLAY=${NXDISPLAY:-/tmp/nxsock}
+CONSOLE=${CONSOLE:-/dev/tty1}
 export MODE MOUSE_PORT MOUSE_TYPE NXDISPLAY CONSOLE
-if test -r /tmp/nxsock; then
+if test -r "$NXDISPLAY"; then
     exec /root/wonder "$@"
 fi
 nano-x -p >/tmp/wondnx.log 2>&1 &
