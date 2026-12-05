@@ -1,0 +1,1035 @@
+/*
+ * PINBALL.C - Tandy Pinball for Windows 3.0 real mode on an 8088.
+ *
+ * A: left flipper   L: right flipper   Space: hold to pull the plunger,
+ * release to shoot (also starts a game)   P: pause   S: sound on/off
+ *
+ * The table scales to any display mode, keeping it the right shape on a
+ * 4:3 monitor. The static table lives in a bitmap; the ball, flippers and
+ * plunger are drawn with XOR so moving them never redraws the table.
+ */
+#define WINVER 0x0300
+#include <windows.h>
+#include <conio.h>
+#pragma intrinsic(outp)
+#include "PHYSICS.H"
+
+/* ---- layout: table units to pixels ------------------------------------ */
+static int ox, oy;                  /* table origin in client pixels     */
+static long kx, ky;                 /* pixels per Q6 unit, 16.16         */
+static int cw, ch, cx, cy;          /* client size, character cell       */
+static int tw, th;                  /* table size in pixels              */
+static int side;                    /* 1: info panel on the right        */
+static int px0, py0;                /* panel origin                      */
+/* Geometry tables trade about 160 bytes for repeated 32-bit arithmetic on the 8088. */
+static int tipleft[FLIP_STEPS], tipright[FLIP_STEPS], tipy[FLIP_STEPS];
+static int plungerpos[CHARGE_MAX+1];
+static int pivleft, pivright, pivy, plungerl, plungerc, plungerr, plungertail;
+static int ballrx, ballry;          /* ball half-size in pixels          */
+
+static int SX(int q) { return ox + (int)(((long)q * kx) >> 16); }
+static int SY(int q) { return oy + (int)(((long)q * ky) >> 16); }
+#define UX(u) SX((u) * Q)
+#define UY(u) SY((u) * Q)
+
+static void layout(HDC d)
+{
+    TEXTMETRIC tm;
+    int i;
+    int hres = GetDeviceCaps(d, HORZRES), vres = GetDeviceCaps(d, VERTRES);
+    long num = 160L * 3 * hres, den = 244L * 4 * vres;
+
+    GetTextMetrics(d, &tm);
+    cx = tm.tmAveCharWidth; cy = tm.tmHeight;
+
+    /* A table unit is square on a 4:3 monitor: width follows height. */
+    th = ch - 2;
+    tw = (int)(th * num / den);
+    side = (cw - tw - 4) >= 13 * cx;
+    if (side) {
+        ox = 1; oy = 1;
+        px0 = tw + 4; py0 = 1;
+    } else {
+        int top = 2 * cy + 2;
+        th = ch - top - 1;
+        tw = (int)(th * num / den);
+        if (tw > cw - 2) {
+            tw = cw - 2;
+            th = (int)(tw * den / num);
+        }
+        ox = (cw - tw) / 2; oy = top;
+        px0 = 1; py0 = 1;
+    }
+    kx = ((long)tw << 16) / (TABLE_W * Q);
+    ky = ((long)th << 16) / (TABLE_H * Q);
+    ballrx = (int)((BALL_R * Q * kx) >> 16);
+    ballry = (int)((BALL_R * Q * ky) >> 16);
+    if (ballrx < 1) ballrx = 1;
+    if (ballry < 1) ballry = 1;
+    for(i=0;i<FLIP_STEPS;++i) {
+        tipleft[i]=SX(LPIV_X*Q+flipdx[i]);
+        tipright[i]=SX(RPIV_X*Q-flipdx[i]);
+        tipy[i]=SY(PIV_Y*Q+flipdy[i]);
+    }
+    for(i=0;i<=CHARGE_MAX;++i)
+        plungerpos[i]=UY(236)+(int)(((long)i*6*Q*ky/CHARGE_MAX)>>16);
+    pivleft=UX(LPIV_X);pivright=UX(RPIV_X);pivy=UY(PIV_Y);
+    plungerl=UX(146);plungerr=UX(155);plungerc=UX(150);plungertail=UY(244);
+}
+
+/* ---- static table ------------------------------------------------------ */
+static void line(HDC d, int x1, int y1, int x2, int y2)
+{
+    MoveTo(d, x1, y1);
+    LineTo(d, x2, y2);
+    SetPixel(d, x2, y2, RGB(255, 255, 255));    /* LineTo skips the end */
+}
+
+static void lights(HDC d)
+{
+    int i;
+    for (i = 0; i < 3; ++i) {
+        int l = UX(lanex[i] - 3), r = UX(lanex[i] + 3) + 1;
+        int t = UY(43), b = UY(47) + 1;
+        PatBlt(d, l, t, r - l, b - t, BLACKNESS);
+        if (lanes & (1 << i)) PatBlt(d, l, t, r - l, b - t, WHITENESS);
+        else Rectangle(d, l, t, r, b);
+    }
+}
+
+static void dropbank(HDC d)
+{
+    int i, x = UX(134);
+    PatBlt(d, x - 1, UY(104), 3, UY(133) - UY(104) + 1, BLACKNESS);
+    for (i = 0; i < 3; ++i) {
+        if (targets & (1 << i)) continue;
+        line(d, x, UY(104 + 10 * i), x, UY(113 + 10 * i));
+        line(d, x - 1, UY(104 + 10 * i), x - 1, UY(113 + 10 * i));
+    }
+    line(d, x, UY(104), UX(144), UY(98));
+    line(d, x, UY(133), UX(144), UY(141));
+}
+
+/* Wonderland ornament is rendered when the static cache is built,
+   or on full repaint in the allocation-failure direct-drawing fallback.
+   No assets, animation, extra bitmap, or per-tick allocation are required.
+   The checker court uses dark blue, never white, to keep the XOR ball clear.
+   On <=4-color displays use an outlined court instead of dithering. */
+static int rich;
+
+static void tile(HDC d, int x, int y, int w, int h, HBRUSH brush)
+{
+    RECT r;
+    r.left = UX(x); r.top = UY(y);
+    r.right = UX(x + w); r.bottom = UY(y + h);
+    if (r.right <= r.left) r.right = r.left + 1;
+    if (r.bottom <= r.top) r.bottom = r.top + 1;
+    FillRect(d, &r, brush);
+}
+
+/* Small original pixel portraits. Palette keys: hair/crown, skin,
+   dress, white apron/collar. Runs become rectangles at cache time. */
+static const char *alice[] = {
+    "...HHHHHH...",
+    "..HHHHHHHH..",
+    "..HHSSSSHH..",
+    "..HSSSSSSH..",
+    "..HSKSSKSH..",
+    "..HSSSSSSH..",
+    "..HHSSSSHH..",
+    "..HHHSSHHH..",
+    ".HHHHWWHHHH.",
+    "...DDWWDD...",
+    "..DDDWWDDD..",
+    ".DDDDWWDDDD.",
+    ".DDDWWWWDDD.",
+    "DDDDWWWWDDDD",
+    "DDDDWWWWDDDD",
+    "DDDDWWWWDDDD"
+};
+static const char *queen[] = {
+    "..H..H..H...",
+    "..HHHHHHH...",
+    "...HHHHH....",
+    "..HSSSSSH...",
+    "..HSSSSSH...",
+    "..HSKSKSH...",
+    "..HSSSSSH...",
+    "...SSDSS....",
+    "...SSSSS....",
+    "..WWSSSWW...",
+    ".WWWWWWWWW..",
+    "..DDDWDDD...",
+    ".DDDDWDDDD..",
+    "DDDDWWWDDDDD",
+    "DDDWWDWWDDDD",
+    "DDWWDDDWWDDD"
+};
+
+static void portrait(HDC d, int x, int y, const char **rows,
+                     HBRUSH hair, HBRUSH skin, HBRUSH dress)
+{
+    int row, col, end;
+    HBRUSH b;
+    for (row = 0; row < 16; ++row) {
+        for (col = 0; col < 12; col = end) {
+            char key = rows[row][col];
+            end = col + 1;
+            while (end < 12 && rows[row][end] == key) ++end;
+            if (key == '.') continue;
+            b = key == 'H' ? hair : key == 'S' ? skin :
+                key == 'D' ? dress : key == 'K' ?
+                GetStockObject(BLACK_BRUSH) : GetStockObject(WHITE_BRUSH);
+            tile(d, x + col * 2, y + row * 2, (end-col)*2, 2, b);
+        }
+    }
+}
+
+static void heart(HDC d, int x, int y, HBRUSH b)
+{
+    tile(d, x-3, y-2, 2, 2, b); tile(d, x+1, y-2, 2, 2, b);
+    tile(d, x-4, y, 8, 2, b); tile(d, x-3, y+2, 6, 2, b);
+    tile(d, x-2, y+4, 4, 2, b); tile(d, x-1, y+6, 2, 2, b);
+}
+
+/* Solid cabinet shapes and engraved borders, not physics obstacles. */
+static void boxart(HDC d, int x, int y, int w, int h,
+                   HBRUSH edge, HBRUSH inside)
+{
+    tile(d, x, y, w, h, edge);
+    tile(d, x+2, y+2, w-4, h-4, inside);
+}
+
+static void wonderland(HDC d)
+{
+    static const int depth[] = {27, 36, 49, 68, 94, 129, 173, 224};
+    static const int width[] = {26, 36, 48, 59, 65, 65, 65, 65};
+    HBRUSH blue, red, gold, dress, wine, court, ink, white, oldbrush;
+    HPEN artpen, oldpen;
+    POINT p[16];
+    RECT r;
+    int row, col, y0, y1, w0, w1, x, y, i;
+    white = GetStockObject(WHITE_BRUSH);
+    ink = GetStockObject(BLACK_BRUSH);
+    blue = rich ? CreateSolidBrush(RGB(0,0,128)) : ink;
+    red = rich ? CreateSolidBrush(RGB(255,0,0)) : white;
+    gold = rich ? CreateSolidBrush(RGB(255,255,0)) : white;
+    dress = rich ? CreateSolidBrush(RGB(0,255,255)) : white;
+    wine = rich ? CreateSolidBrush(RGB(128,0,0)) : ink;
+    court = rich ? CreateSolidBrush(RGB(0,128,128)) : ink;
+    if (!blue) blue = ink;
+    if (!red) red = white;
+    if (!gold) gold = white;
+    if (!dress) dress = white;
+    if (!wine) wine = ink;
+    if (!court) court = ink;
+    oldpen = SelectObject(d, GetStockObject(NULL_PEN));
+    oldbrush = SelectObject(d, wine);
+    /* The arch and lower apron make the cabinet a solid object. */
+    for (i=0;i<12;++i) {p[i].x=UX(segs[i].ax);p[i].y=UY(segs[i].ay);}
+    p[12].x=UX(156);p[12].y=UY(80);
+    p[13].x=UX(156);p[13].y=UY(244);
+    p[14].x=UX(4);p[14].y=UY(244);
+    Polygon(d,p,15);
+    SelectObject(d,blue);
+    for(i=0;i<13;++i) {
+        p[i].x += p[i].x < UX(80) ? 2 : -2;
+        p[i].y += 2;
+    }
+    p[13].x=UX(140);p[13].y=UY(226);
+    p[14].x=UX(8);p[14].y=UY(226);
+    Polygon(d,p,15);
+    /* Full-height checker court: a shallow horizon opens toward the player. */
+    artpen = CreatePen(PS_SOLID,1,rich ? RGB(0,128,128) : RGB(255,255,255));
+    SelectObject(d,artpen ? artpen : GetStockObject(WHITE_PEN));
+    SelectObject(d,rich ? court : GetStockObject(NULL_BRUSH));
+    for(row=0;row<7;++row) {
+        y0=depth[row];y1=depth[row+1];w0=width[row];w1=width[row+1];
+        for(col=0;col<6;++col) {
+            if((row+col)&1) continue;
+            p[0].x=UX(74-w0+col*w0/3);p[0].y=UY(y0);
+            p[1].x=UX(74-w0+(col+1)*w0/3);p[1].y=UY(y0);
+            p[2].x=UX(74-w1+(col+1)*w1/3);p[2].y=UY(y1);
+            p[3].x=UX(74-w1+col*w1/3);p[3].y=UY(y1);
+            Polygon(d,p,4);
+        }
+    }
+    SelectObject(d,GetStockObject(NULL_PEN));
+    if(artpen) DeleteObject(artpen);
+    /* Recessed lamp sockets and target cabinet preserve the black erase
+       strips used by the incremental lamps/targets drawing functions. */
+    boxart(d,130,97,15,46,gold,ink);
+    for(x=0;x<3;++x) boxart(d,lanex[x]-5,41,10,8,gold,ink);
+    /* Royal playing-card portraits, with corner pips and double frames. */
+    boxart(d,19,104,36,49,gold,wine);
+    boxart(d,94,104,34,49,dress,blue);
+    portrait(d,25,114,queen,gold,white,red);
+    portrait(d,99,114,alice,gold,white,dress);
+    heart(d,25,108,red);heart(d,122,139,red);
+    /* Porcelain bumper caps on red pedestals. */
+    for(x=0;x<3;++x) {
+        SelectObject(d,wine);
+        Ellipse(d,UX(bumpx[x]-10),UY(bumpy[x]-8),UX(bumpx[x]+11),UY(bumpy[x]+12));
+        SelectObject(d,gold);
+        Ellipse(d,UX(bumpx[x]-9),UY(bumpy[x]-9),UX(bumpx[x]+10),UY(bumpy[x]+10));
+        SelectObject(d,white);
+        Ellipse(d,UX(bumpx[x]-7),UY(bumpy[x]-7),UX(bumpx[x]+8),UY(bumpy[x]+8));
+        heart(d,bumpx[x],bumpy[x]-2,rich ? red : ink);
+    }
+    /* Jewel arch, brass shooter guide, and royal apron. */
+    for(x=42;x<=118;x+=19) {
+        tile(d,x,17,2,2,gold);tile(d,x-1,19,4,2,gold);tile(d,x,21,2,2,gold);
+    }
+    tile(d,147,104,2,121,gold);
+    for(y=111;y<225;y+=12) tile(d,150,y,4,2,rich ? red : white);
+    tile(d,11,231,127,2,gold);
+    for(x=23;x<132;x+=24) heart(d,x,235,rich ? red : white);
+    /* A small gilded key on a dark shield between the cards. */
+    boxart(d,64,151,20,32,gold,blue);
+    SelectObject(d,GetStockObject(WHITE_PEN));
+    SelectObject(d,GetStockObject(NULL_BRUSH));
+    Ellipse(d,UX(69),UY(156),UX(79)+1,UY(166)+1);
+    MoveTo(d,UX(74),UY(166));LineTo(d,UX(74),UY(178));
+    MoveTo(d,UX(74),UY(173));LineTo(d,UX(80),UY(173));
+    MoveTo(d,UX(74),UY(177));LineTo(d,UX(78),UY(177));
+    /* The scoreboard is a matching cabinet panel, not a black void. */
+    if(side) {
+        r.left=px0-2;r.top=0;r.right=cw;r.bottom=ch;
+        FillRect(d,&r,gold);
+        r.left=px0;r.right=cw-2;r.top=2;r.bottom=ch-2;
+        FillRect(d,&r,blue);
+        /* Diamond inlay in the spare space below the controls. */
+        y=py0+16*cy;
+        if(ch-y>16) {
+            x=(px0+cw)/2;
+            p[0].x=x;p[0].y=y+2;
+            p[1].x=x+12;p[1].y=(y+ch)/2;
+            p[2].x=x;p[2].y=ch-5;
+            p[3].x=x-12;p[3].y=(y+ch)/2;
+            SelectObject(d,gold);Polygon(d,p,4);
+            p[0].y+=4;p[1].x-=4;p[2].y-=4;p[3].x+=4;
+            SelectObject(d,wine);Polygon(d,p,4);
+        }
+    }
+    SelectObject(d,oldbrush);SelectObject(d,oldpen);
+    if(blue!=ink) DeleteObject(blue);
+    if(red!=white) DeleteObject(red);
+    if(gold!=white) DeleteObject(gold);
+    if(dress!=white) DeleteObject(dress);
+    if(wine!=ink) DeleteObject(wine);
+    if(court!=ink) DeleteObject(court);
+}
+
+static void table(HDC d)
+{
+    int i, thick = UX(4)-UX(0);
+    HPEN rail, oldrail;
+    wonderland(d);
+    if(thick<3) thick=3;
+    rail=CreatePen(PS_SOLID,thick,RGB(0,0,0));
+    oldrail=SelectObject(d,rail ? rail : GetStockObject(BLACK_PEN));
+    for(i=0;i<NSEGS;++i) {
+        const TSEG *s=&segs[i];
+        if(s->kind==K_TARGET || s->ax==134 || s->bx==134 ||
+           (s->ay==236 && s->by==236)) continue;
+        MoveTo(d,UX(s->ax),UY(s->ay));LineTo(d,UX(s->bx),UY(s->by));
+    }
+    SelectObject(d,oldrail);if(rail) DeleteObject(rail);
+    SelectObject(d, GetStockObject(WHITE_PEN));
+    SelectObject(d, GetStockObject(NULL_BRUSH));
+    for (i = 0; i < NSEGS; ++i) {
+        const TSEG *s = &segs[i];
+        if (s->kind == K_TARGET) continue;
+        if (s->ay == 236 && s->by == 236) continue;   /* plunger: dynamic */
+        line(d, UX(s->ax), UY(s->ay), UX(s->bx), UY(s->by));
+    }
+    for (i = 0; i < 3; ++i) {
+        Ellipse(d, UX(bumpx[i] - BUMP_R), UY(bumpy[i] - BUMP_R),
+                UX(bumpx[i] + BUMP_R) + 1, UY(bumpy[i] + BUMP_R) + 1);
+
+    }
+    lights(d);
+    dropbank(d);
+}
+
+/* Bitmap cache of the static table. If it can't be allocated, the table
+   is drawn directly, which is slower but correct. */
+static HDC board;
+static HBITMAP boardbits, oldbits;
+/* Optional one-bit XOR masks replace expensive screen line rasterizing.
+   The bitmaps are small enough for normal 640 KB. Allocation failures
+   retain successively simpler cached or native-line fallbacks. */
+static HDC flipdc;
+static HBITMAP flipbits, flipold;
+static HDC flipwork;
+static HBITMAP workbits, workold;
+static int workwidth;
+static HDC deltadc;
+static HBITMAP deltabits, deltaold;
+#define FLIP_MIDDLE (FLIP_STEPS-1-SUBSTEPS)
+#if FLIP_MIDDLE <= 0 || FLIP_MIDDLE >= FLIP_STEPS
+#error Review common displayed flipper states for this physics step count
+#endif
+static int flipw, fliph, flipleft, flipright, fliptop;
+
+static void freeflips(void)
+{
+    if(deltadc) {
+        SelectObject(deltadc,deltaold);DeleteDC(deltadc);DeleteObject(deltabits);
+        deltadc=NULL;deltabits=NULL;
+    }
+    if(flipwork) {
+        SelectObject(flipwork,workold);DeleteDC(flipwork);DeleteObject(workbits);
+        flipwork=NULL;workbits=NULL;
+    }
+    if(!flipdc) return;
+    SelectObject(flipdc,flipold);DeleteDC(flipdc);DeleteObject(flipbits);
+    flipdc=NULL;flipbits=NULL;
+}
+
+static void freeboard(void)
+{
+    freeflips();
+    if (!board) return;
+    SelectObject(board, oldbits);
+    DeleteDC(board);
+    DeleteObject(boardbits);
+    board = NULL;
+    boardbits = NULL;
+}
+
+static void cache(HDC d)
+{
+    if (board) return;
+    rich = GetDeviceCaps(d, NUMCOLORS) >= 16;
+    board = CreateCompatibleDC(d);
+    if (!board) return;
+    boardbits = CreateCompatibleBitmap(d, cw, ch);
+    if (!boardbits) { DeleteDC(board); board = NULL; return; }
+    oldbits = SelectObject(board, boardbits);
+    if (!oldbits) {                     /* low memory: draw direct      */
+        DeleteDC(board); DeleteObject(boardbits);
+        board = NULL; boardbits = NULL;
+        return;
+    }
+    PatBlt(board, 0, 0, cw, ch, BLACKNESS);
+    table(board);
+}
+
+/* ---- XOR-drawn moving parts -------------------------------------------- */
+typedef struct {
+    int on;
+    int bx, by;                     /* ball centre, pixels               */
+    int lx, ly, rx, ry;             /* flipper tips, pixels              */
+    int py;                         /* plunger tip, pixels               */
+    int la, ra;                     /* cached-mask angle indices         */
+} DYN;
+static DYN shown;                   /* what is on screen now             */
+
+static void current(DYN *p)
+{
+    p->on = 1;
+    p->la=lang;p->ra=rang;
+    p->bx = SX(bx); p->by = SY(by);
+    if (state == ST_OVER) p->bx = -1000;    /* no ball between games    */
+    p->lx=tipleft[lang];p->ly=tipy[lang];
+    p->rx=tipright[rang];p->ry=tipy[rang];
+    p->py=plungerpos[charge>0 ? charge : 0];
+}
+
+static void xball(HDC d, DYN *p)
+{
+    if (p->bx < 0) return;
+    PatBlt(d, p->bx - ballrx, p->by - ballry,
+           2 * ballrx + 1, 2 * ballry + 1, DSTINVERT);
+}
+
+static void xflip(HDC d, int x0, int y0, int x1, int y1)
+{
+    MoveTo(d, x0, y0); LineTo(d, x1, y1);
+    MoveTo(d, x0, y0 + 1); LineTo(d, x1, y1 + 1);
+}
+
+static void maskcolors(HDC d)
+{
+    /* A monochrome source bit 0 expands to black (no XOR), bit 1 to
+       white (invert every destination plane), regardless of text color. */
+    SetTextColor(d,RGB(0,0,0));SetBkColor(d,RGB(255,255,255));
+}
+
+static int flippair(int a,int b)
+{
+    int t;
+    if(a==b) return 0;
+    if(a>b) {t=a;a=b;b=t;}
+    if(a==0 && b==FLIP_MIDDLE) return 1;
+    if(a==0 && b==FLIP_STEPS-1) return 2;
+    if(a==FLIP_MIDDLE && b==FLIP_STEPS-1) return 3;
+    return -1;
+}
+
+static void cachedeltas(HDC d)
+{
+    static const int from[4]={0,0,0,FLIP_MIDDLE};
+    static const int to[4]={0,FLIP_MIDDLE,FLIP_STEPS-1,FLIP_STEPS-1};
+    int cell,j,k,x,index;
+    /* A whole timer tick moves an upstroke to 15, and release 15->7->0.
+       Cache all combinations of those three XOR differences for both
+       blades. All other angle pairs still use the general work strip. */
+    deltadc=CreateCompatibleDC(d);
+    if(!deltadc) return;
+    deltabits=CreateBitmap(workwidth*16,fliph,1,1,NULL);
+    if(!deltabits) {DeleteDC(deltadc);deltadc=NULL;return;}
+    deltaold=SelectObject(deltadc,deltabits);
+    if(!deltaold) {DeleteDC(deltadc);DeleteObject(deltabits);
+        deltadc=NULL;deltabits=NULL;return;}
+    PatBlt(deltadc,0,0,workwidth*16,fliph,BLACKNESS);
+    for(cell=1;cell<16;++cell) for(j=0;j<2;++j) {
+        k=j ? cell/4 : cell%4;
+        if(!k) continue;
+        x=cell*workwidth+(j ? flipright-flipleft : 0);
+        index=j*FLIP_STEPS;
+        BitBlt(deltadc,x,0,flipw,fliph,flipdc,(index+from[k])*flipw,0,SRCINVERT);
+        BitBlt(deltadc,x,0,flipw,fliph,flipdc,(index+to[k])*flipw,0,SRCINVERT);
+    }
+}
+
+static void cacheflips(HDC d)
+{
+    int i,j,lmax=pivleft,rmin=pivright,ymax=pivy,x0,x1,y0,y1,cell;
+    if(flipdc || th<16) return;
+    fliptop=pivy;
+    for(i=0;i<FLIP_STEPS;++i) {
+        if(tipleft[i]>lmax) lmax=tipleft[i];
+        if(tipright[i]<rmin) rmin=tipright[i];
+        if(tipy[i]<fliptop) fliptop=tipy[i];
+        if(tipy[i]>ymax) ymax=tipy[i];
+    }
+    flipleft=pivleft-1;flipright=rmin-1;--fliptop;
+    flipw=lmax-flipleft+2;
+    if(pivright-flipright+2>flipw) flipw=pivright-flipright+2;
+    fliph=ymax-fliptop+3;
+    flipdc=CreateCompatibleDC(d);
+    if(!flipdc) return;
+    flipbits=CreateBitmap(flipw*2*FLIP_STEPS,fliph,1,1,NULL);
+    if(!flipbits) {DeleteDC(flipdc);flipdc=NULL;return;}
+    flipold=SelectObject(flipdc,flipbits);
+    if(!flipold) {DeleteDC(flipdc);DeleteObject(flipbits);
+        flipdc=NULL;flipbits=NULL;return;}
+    PatBlt(flipdc,0,0,flipw*2*FLIP_STEPS,fliph,BLACKNESS);
+    SelectObject(flipdc,GetStockObject(WHITE_PEN));
+    SetROP2(flipdc,R2_NOT);
+    for(j=0;j<2;++j) for(i=0;i<FLIP_STEPS;++i) {
+        cell=(j*FLIP_STEPS+i)*flipw;
+        x0=cell+(j ? pivright-flipright : pivleft-flipleft);
+        x1=cell+(j ? tipright[i]-flipright : tipleft[i]-flipleft);
+        y0=pivy-fliptop;y1=tipy[i]-fliptop;
+        xflip(flipdc,x0,y0,x1,y1);
+    }
+    /* Compose old XOR new in memory, then flush the shared flipper rows
+       only once. The display driver flushes rows on each screen BitBlt. */
+    workwidth=flipright+flipw-flipleft;
+    cachedeltas(d);
+    flipwork=CreateCompatibleDC(d);
+    if(!flipwork) return;
+    workbits=CreateBitmap(workwidth,fliph,1,1,NULL);
+    if(!workbits) {DeleteDC(flipwork);flipwork=NULL;return;}
+    workold=SelectObject(flipwork,workbits);
+    if(!workold) {DeleteDC(flipwork);DeleteObject(workbits);
+        flipwork=NULL;workbits=NULL;}
+}
+
+static void xoneflip(HDC d,DYN *p,int left)
+{
+    if(flipdc) {
+        int index=left ? p->la : FLIP_STEPS+p->ra;
+        int tip=left ? p->ly : p->ry;
+        int top=tip<pivy ? tip : pivy;
+        int bottom=tip>pivy ? tip+2 : pivy+2;
+        maskcolors(d);
+        BitBlt(d,left ? flipleft : flipright,top,flipw,bottom-top,
+               flipdc,index*flipw,top-fliptop,SRCINVERT);
+    } else if(left) xflip(d,pivleft,pivy,p->lx,p->ly);
+    else xflip(d,pivright,pivy,p->rx,p->ry);
+}
+
+static void changeflips(HDC d,DYN *old,DYN *n,int left,int right)
+{
+    int top=pivy,bottom=pivy+2,y,h;
+    int lp=left ? flippair(old->la,n->la) : 0;
+    int rp=right ? flippair(old->ra,n->ra) : 0;
+    if(left) {
+        if(old->ly<top) top=old->ly;
+        if(n->ly<top) top=n->ly;
+        if(old->ly+2>bottom) bottom=old->ly+2;
+        if(n->ly+2>bottom) bottom=n->ly+2;
+    }
+    if(right) {
+        if(old->ry<top) top=old->ry;
+        if(n->ry<top) top=n->ry;
+        if(old->ry+2>bottom) bottom=old->ry+2;
+        if(n->ry+2>bottom) bottom=n->ry+2;
+    }
+    y=top-fliptop;h=bottom-top;
+    if(deltadc && lp>=0 && rp>=0) {
+        maskcolors(d);
+        BitBlt(d,flipleft,top,workwidth,h,deltadc,(lp+4*rp)*workwidth,y,SRCINVERT);
+        return;
+    }
+    if(!flipwork) {
+        if(left) {xoneflip(d,old,1);xoneflip(d,n,1);}
+        if(right) {xoneflip(d,old,0);xoneflip(d,n,0);}
+        return;
+    }
+    PatBlt(flipwork,0,y,workwidth,h,BLACKNESS);
+    if(left) {
+        BitBlt(flipwork,0,y,flipw,h,flipdc,old->la*flipw,y,SRCINVERT);
+        BitBlt(flipwork,0,y,flipw,h,flipdc,n->la*flipw,y,SRCINVERT);
+    }
+    if(right) {
+        int x=flipright-flipleft;
+        BitBlt(flipwork,x,y,flipw,h,flipdc,(FLIP_STEPS+old->ra)*flipw,y,SRCINVERT);
+        BitBlt(flipwork,x,y,flipw,h,flipdc,(FLIP_STEPS+n->ra)*flipw,y,SRCINVERT);
+    }
+    maskcolors(d);
+    BitBlt(d,flipleft,top,workwidth,h,flipwork,0,y,SRCINVERT);
+}
+
+static void xflippers(HDC d, DYN *p)
+{
+    xoneflip(d,p,1);xoneflip(d,p,0);
+}
+
+static void plungerbar(HDC d,int y)
+{
+    int w=plungerr-plungerl;
+    if(w>0) PatBlt(d,plungerl,y,w,1,DSTINVERT);
+    else if(w<0) PatBlt(d,plungerr+1,y,-w,1,DSTINVERT);
+}
+
+static void xplunger(HDC d, DYN *p)
+{
+    int h=plungertail-p->py-1;
+    /* Axis-aligned one-pixel lines, with exactly LineTo's endpoint rule.
+       PatBlt uses the driver's bounded-row path instead of full flushing. */
+    plungerbar(d,p->py);
+    if(h>0) PatBlt(d,plungerc,p->py+1,1,h,DSTINVERT);
+    else if(h<0) PatBlt(d,plungerc,plungertail+1,1,-h,DSTINVERT);
+}
+
+static void changeplunger(HDC d,DYN *old,DYN *n)
+{
+    int h=n->py-old->py;
+    if(old->py+1>plungertail || n->py+1>plungertail) {
+        xplunger(d,old);xplunger(d,n);return;
+    }
+    plungerbar(d,old->py);plungerbar(d,n->py);
+    /* The identical lower portion of the two shafts cancels in XOR. */
+    if(h>0) PatBlt(d,plungerc,old->py+1,1,h,DSTINVERT);
+    else if(h<0) PatBlt(d,plungerc,n->py+1,1,-h,DSTINVERT);
+}
+
+static void xall(HDC d, DYN *p)
+{
+    xball(d, p); xflippers(d, p); xplunger(d, p);
+}
+
+static void xbegin(HDC d)
+{
+    SetROP2(d, R2_NOT);
+    SelectObject(d, GetStockObject(WHITE_PEN));
+}
+
+/* Move the parts on screen from 'shown' to the current state. */
+static void update(HDC d)
+{
+    DYN n;
+    int penready=0,leftchanged,rightchanged;
+    current(&n);
+    if (!shown.on) { xbegin(d); xall(d, &n); shown = n; return; }
+    if (n.bx != shown.bx || n.by != shown.by) {
+        xball(d, &shown); xball(d, &n);
+    }
+    leftchanged=n.lx!=shown.lx || n.ly!=shown.ly;
+    rightchanged=n.rx!=shown.rx || n.ry!=shown.ry;
+    if((flipwork || deltadc) && (leftchanged || rightchanged))
+        changeflips(d,&shown,&n,leftchanged,rightchanged);
+    else {
+        if(leftchanged) {
+            if(!flipdc) {xbegin(d);penready=1;}
+            xoneflip(d,&shown,1);xoneflip(d,&n,1);
+        }
+        if(rightchanged) {
+            if(!flipdc && !penready) {xbegin(d);penready=1;}
+            xoneflip(d,&shown,0);xoneflip(d,&n,0);
+        }
+    }
+    if (n.py != shown.py) changeplunger(d,&shown,&n);
+    shown = n;
+}
+
+/* Redraw changed static parts (lights, targets) under the moving ones. */
+static void refresh(HDC d, unsigned ev)
+{
+    /* Dirty areas end at table y=141; flippers start below y=199 and
+       the plunger at y=236. Only the ball can overlap at usable sizes.
+       Preserve the general XOR path for degenerate tiny layouts. */
+    if(shown.on) {
+        if(th<16) {xbegin(d);xall(d,&shown);}
+        else xball(d,&shown);
+    }
+    SetROP2(d, R2_COPYPEN);
+    SelectObject(d,GetStockObject(WHITE_PEN));
+    if (board) {
+        if (ev & EV_LANE) {
+            int i;
+            lights(board);
+            for (i = 0; i < 3; ++i)
+                BitBlt(d, UX(lanex[i]-3), UY(43),
+                       UX(lanex[i]+3)-UX(lanex[i]-3)+1,
+                       UY(47)-UY(43)+1, board,
+                       UX(lanex[i]-3), UY(43), SRCCOPY);
+        }
+        if (ev & EV_TARGET) {
+            dropbank(board);
+            BitBlt(d, UX(134)-1, UY(98), UX(144)-UX(134)+2,
+                   UY(141)-UY(98)+1, board, UX(134)-1, UY(98), SRCCOPY);
+        }
+    } else {
+        SelectObject(d, GetStockObject(NULL_BRUSH));
+        if (ev & EV_LANE) lights(d);
+        if (ev & EV_TARGET) dropbank(d);
+    }
+    if(shown.on) {
+        if(th<16) {xbegin(d);xall(d,&shown);SetROP2(d,R2_COPYPEN);}
+        else xball(d,&shown);
+    }
+}
+
+/* ---- info panel -------------------------------------------------------- */
+static int needlayout;                  /* WM_SIZE could not get a DC   */
+static int paused, msgt, msgver, sound = 1, soundok;
+static char msg[24];
+/* Avoid reprinting every label whenever a score or message changes. */
+static char paneltext[15][40];
+static unsigned panelvalid, paneldirty;
+
+static void say(char *s, int t) { lstrcpy(msg, s); msgt = t; ++msgver; }
+
+static void text(HDC d, int row, char *s)
+{
+    RECT r;
+    int x = px0, y = py0 + row * cy;
+    unsigned mask=1U<<row;
+    if((panelvalid & mask) && lstrcmp(paneltext[row],s)==0) return;
+    lstrcpy(paneltext[row],s);paneldirty |= mask;
+    if (side) { r.left = x; r.right = cw-2; }
+    else { r.left = 0; r.right = cw; }
+    r.top = y; r.bottom = y + cy;
+    if(ExtTextOut(d, x, y, ETO_OPAQUE, &r, s, lstrlen(s), NULL))
+        panelvalid |= mask;
+    else panelvalid &= ~mask;
+}
+
+static void paneldraw(HDC d)
+{
+    char s[40];
+    char *m = msg;
+
+    SetTextColor(d, RGB(255, 255, 255));
+    SetBkColor(d, rich && side ? RGB(0,0,128) : RGB(0,0,0));
+    if (paused) m = "PAUSED - P";
+    else if (!msgt) {
+        if (state == ST_OVER) m = "SPACE: NEW GAME";
+        else if (state == ST_LANE) m = "HOLD SPACE";
+        else m = "";
+    }
+    if (!side) {
+        if (state == ST_OVER && score == 0) wsprintf(s, "HIGH %ld", best);
+        else wsprintf(s, "%ld  BALL %d", score, ballnum);
+        text(d, 0, s);
+        text(d, 1, m);
+        return;
+    }
+    if(rich) SetTextColor(d,RGB(255,255,0));
+    text(d, 0, "WONDERLAND");
+    text(d, 1, "ROYAL PINBALL");
+    SetTextColor(d,RGB(255,255,255));
+    text(d, 2, "SCORE");
+    wsprintf(s, "%ld", score); text(d, 3, s);
+    if (state == ST_OVER) lstrcpy(s, "GAME OVER");
+    else wsprintf(s, "BALL %d OF %d", ballnum, BALLS_PER_GAME);
+    text(d, 4, s);
+    wsprintf(s, "HIGH %ld", best); text(d, 6, s);
+    wsprintf(s, "BONUS %d  X%d", bonus, mult); text(d, 7, s);
+    text(d, 9, m);
+    text(d, 11, "A     LEFT");
+    text(d, 12, "L     RIGHT");
+    text(d, 13, "SPACE PLUNGER");
+    text(d, 14, sound && soundok ? "P PAUSE  S SOUND" : "P PAUSE");
+}
+
+/* Rasterize text into the already allocated board, then transfer only
+   changed row runs. This avoids a display-driver flush for each glyph row;
+   the direct path remains correct when the board cannot be allocated. */
+static void panel(HDC screen)
+{
+    HDC d=board ? board : screen;
+    int row,end,x=side ? px0 : 0,right=side ? cw-2 : cw;
+    paneldirty=0;
+    SelectObject(d,GetStockObject(SYSTEM_FIXED_FONT));
+    SetROP2(d,R2_COPYPEN);
+    paneldraw(d);
+    if(!board) return;
+    for(row=0;row<15;row=end) {
+        end=row+1;
+        if(!(paneldirty & (1U<<row))) continue;
+        while(end<15 && (paneldirty & (1U<<end))) ++end;
+        BitBlt(screen,x,py0+row*cy,right-x,(end-row)*cy,
+               board,x,py0+row*cy,SRCCOPY);
+    }
+}
+
+/* ---- sound: Tandy PSG, guarded ----------------------------------------- */
+/* Direct PSG writes only in real mode, only with the Tandy ROM signature,
+   and only while this app holds the Windows sound device, so it never
+   talks over another sound user. Every exit path mutes all channels. */
+static int voicet[4];
+#define PSG 0xC0
+
+static void psgmute(void)
+{
+    int i;
+    for (i = 0; i < 4; ++i) outp(PSG, 0x9F | (i << 5));
+    voicet[0] = voicet[1] = voicet[2] = voicet[3] = 0;
+}
+
+static void tone(int ch, int hz, int ticks)
+{
+    unsigned div;
+    if (!soundok || !sound) return;
+    div = (unsigned)(111861L / hz);
+    if (div > 1023) div = 1023;
+    outp(PSG, 0x80 | (ch << 5) | (div & 15));
+    outp(PSG, (div >> 4) & 63);
+    outp(PSG, 0x90 | (ch << 5) | 2);
+    voicet[ch] = ticks;
+}
+
+static void noise(int ticks)
+{
+    if (!soundok || !sound) return;
+    outp(PSG, 0xE5);                    /* white noise, middle rate      */
+    outp(PSG, 0xF4);
+    voicet[3] = ticks;
+}
+
+static int dropt;                       /* falling drain tone            */
+
+static void sounds(unsigned ev)
+{
+    int i;
+    for (i = 0; i < 4; ++i)
+        if (voicet[i] && --voicet[i] == 0 && soundok)
+            outp(PSG, 0x9F | (i << 5));
+    if (dropt) {
+        --dropt;
+        tone(2, 220 + dropt * 40, 1);
+    }
+    if (ev & EV_FLIP) noise(1);
+    if (ev & EV_LAUNCH) noise(2);
+    if (ev & EV_SLING) tone(1, 660, 1);
+    if (ev & EV_BUMPER) tone(0, 1175, 1);
+    if (ev & EV_TARGET) tone(1, 392, 2);
+    if (ev & EV_LANE && lanes) tone(0, 1568, 2);
+    if (ev & EV_MULT) tone(0, 2093, 4);
+    if (ev & EV_SAVE) tone(0, 880, 3);
+    if (ev & EV_DRAIN) dropt = 8;
+}
+
+static int tandypsg(void)
+{
+    unsigned char far *sig = (unsigned char far *)0xF000C000L;
+    if (GetWinFlags() & WF_PMODE) return 0;
+    return *sig == 0x21;
+}
+
+/* ---- window ------------------------------------------------------------ */
+static void repaint(HWND w)
+{
+    HDC d = GetDC(w);
+    if (!d) return;
+    if (needlayout) {
+        SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+        layout(d);
+        needlayout = 0;
+    }
+    cache(d);
+    cacheflips(d);
+    if (board) BitBlt(d, 0, 0, cw, ch, board, 0, 0, SRCCOPY);
+    else { PatBlt(d, 0, 0, cw, ch, BLACKNESS); table(d); }
+    SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+    panelvalid=0;
+    panel(d);
+    shown.on = 0;
+    update(d);
+    ReleaseDC(w, d);
+}
+
+static void pause(HWND w, int on)
+{
+    HDC d;
+    paused = on;
+    leftkey = rightkey = 0;
+    cancelplunger();                    /* never fire on pause          */
+    if (soundok) psgmute();
+    d = GetDC(w);
+    if (!d) { InvalidateRect(w, NULL, FALSE); return; }
+    SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+    panel(d);
+    ReleaseDC(w, d);
+}
+
+LONG FAR PASCAL WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    PAINTSTRUCT ps;
+    HDC d;
+    unsigned ev;
+    static long pscore = -1;
+    static int pball, pstate, pbonus, pmult, pmsg, pver;
+
+    switch (m) {
+    case WM_CREATE:
+        reset();
+        soundok = tandypsg() && OpenSound() > 0;
+        if (soundok) psgmute();
+        if (!SetTimer(w, 1, 55, NULL)) return -1L;
+        return 0;
+
+    case WM_SIZE:
+        cw = LOWORD(lp); ch = HIWORD(lp);
+        freeboard();
+        d = GetDC(w);
+        if (d) {
+            SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+            layout(d);
+            ReleaseDC(w, d);
+            needlayout = 0;
+        } else needlayout = 1;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1L;
+
+    case WM_PAINT:
+        /* Always repaint everything so the XOR parts stay consistent. */
+        BeginPaint(w, &ps);
+        EndPaint(w, &ps);
+        repaint(w);
+        return 0;
+
+    case WM_KEYDOWN:
+        if (paused && wp != 'P') return 0;
+        if (wp == 'A') setflip(1, 1);
+        else if (wp == 'L') setflip(0, 1);
+        else if (wp == VK_SPACE) setplunger(1);
+        else if (wp == 'P' && !(lp & 0x40000000L)) pause(w, !paused);
+        else if (wp == 'S' && !(lp & 0x40000000L) && soundok) {
+            sound = !sound;
+            psgmute();
+            pscore = -1;                /* redraw the panel             */
+        }
+        return 0;
+
+    case WM_KEYUP:
+        if (wp == 'A') setflip(1, 0);
+        else if (wp == 'L') setflip(0, 0);
+        else if (wp == VK_SPACE) setplunger(0);
+        return 0;
+
+    case WM_KILLFOCUS:
+        if (!paused) pause(w, 1);
+        return 0;
+
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return 1L; }
+        break;
+
+    case WM_TIMER:
+        if (paused || IsIconic(w) || !cw) return 0;
+        if (needlayout) { InvalidateRect(w, NULL, FALSE); return 0; }
+        ev = tick();
+        if (ev & EV_SAVE) say("BALL SAVED", 36);
+        if (ev & EV_MULT) {
+            static char mm[] = "MULTIPLIER X0";
+            mm[12] = (char)('0' + mult);
+            say(mm, 36);
+        }
+        if ((ev & EV_DRAIN) && lastbonus > 0) {
+            static char bm[24];
+            wsprintf(bm, "BONUS %ld", lastbonus);
+            say(bm, 45);
+        }
+        if (msgt) --msgt;
+        sounds(ev);
+        d = GetDC(w);
+        if (!d) { InvalidateRect(w, NULL, FALSE); return 0; }
+        if (ev & (EV_LANE | EV_TARGET)) refresh(d, ev);
+        update(d);
+        if (score != pscore || ballnum != pball || state != pstate ||
+            bonus != pbonus || mult != pmult || (msgt != 0) != pmsg ||
+            msgver != pver) {
+            SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+            SetROP2(d, R2_COPYPEN);
+            panel(d);
+            pscore = score; pball = ballnum; pstate = state;
+            pbonus = bonus; pmult = mult; pmsg = msgt != 0; pver = msgver;
+        }
+        ReleaseDC(w, d);
+        return 0;
+
+    case WM_DESTROY:
+        KillTimer(w, 1);
+        if (soundok) { psgmute(); CloseSound(); }
+        freeboard();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProc(w, m, wp, lp);
+}
+
+int PASCAL WinMain(HANDLE inst, HANDLE prev, LPSTR cmd, int show)
+{
+    WNDCLASS wc;
+    HWND w;
+    MSG msgq;
+
+    if (!prev) {
+        wc.style = 0;
+        wc.lpfnWndProc = WndProc;
+        wc.cbClsExtra = wc.cbWndExtra = 0;
+        wc.hInstance = inst;
+        wc.hIcon = NULL;
+        wc.hCursor = NULL;              /* no pointer over the table     */
+        wc.hbrBackground = GetStockObject(BLACK_BRUSH);
+        wc.lpszMenuName = NULL;
+        wc.lpszClassName = "TandyPinball";
+        if (!RegisterClass(&wc)) return 1;
+    }
+    w = CreateWindow("TandyPinball",
+                     GetSystemMetrics(SM_CXSCREEN) < 240 ?
+                         "Wonderland" : "Wonderland Pinball",
+                     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                     0, 0, GetSystemMetrics(SM_CXSCREEN),
+                     GetSystemMetrics(SM_CYSCREEN), NULL, NULL, inst, NULL);
+    if (!w) return 2;
+    ShowWindow(w, show);
+    UpdateWindow(w);
+    while (GetMessage(&msgq, NULL, 0, 0)) {
+        TranslateMessage(&msgq);
+        DispatchMessage(&msgq);
+    }
+    (void)cmd;
+    return (int)msgq.wParam;
+}
