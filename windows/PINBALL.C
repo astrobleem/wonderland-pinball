@@ -1062,7 +1062,12 @@ static void pause(HWND w, int on)
     ReleaseDC(w, d);
 }
 
-LONG FAR PASCAL WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+#ifdef __WATCOMC__
+#define WINPROC_EXPORT __export
+#else
+#define WINPROC_EXPORT /* MSC build exports WndProc via PINBALL.DEF */
+#endif
+LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     PAINTSTRUCT ps;
     HDC d;
