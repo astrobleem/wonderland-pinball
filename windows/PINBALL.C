@@ -20,7 +20,9 @@ static long kx, ky;                 /* pixels per Q6 unit, 16.16         */
 static int cw, ch, cx, cy;          /* client size, character cell       */
 static int tw, th;                  /* table size in pixels              */
 static int side;                    /* 1: info panel on the right        */
-static int px0, py0;                /* panel origin                      */
+static int px0, py0, panelright;    /* panel text bounds                 */
+#define PANEL_COLS 17
+#define PANEL_ROWS 12
 /* Geometry tables trade about 160 bytes for repeated 32-bit arithmetic on the 8088. */
 static int tipleft[FLIP_STEPS], tipright[FLIP_STEPS], tipy[FLIP_STEPS];
 static int plungerpos[CHARGE_MAX+1];
@@ -45,10 +47,15 @@ static void layout(HDC d)
     /* A table unit is square on a 4:3 monitor: width follows height. */
     th = ch - 2;
     tw = (int)(th * num / den);
-    side = (cw - tw - 4) >= 13 * cx;
+    if (cx < 1) cx = 1;
+    if (cy < 1) cy = 1;
+    side = (cw - tw - 10) >= PANEL_COLS * cx &&
+           ch >= PANEL_ROWS * cy + 8;
     if (side) {
-        ox = 1; oy = 1;
-        px0 = tw + 4; py0 = 1;
+        /* One tight cabinet, even when given a larger client rectangle. */
+        ox = (cw - tw - PANEL_COLS*cx - 8) / 2; oy = 1;
+        px0 = ox + tw + 6; py0 = 4;
+        panelright = px0 + PANEL_COLS * cx;
     } else {
         int top = 2 * cy + 2;
         th = ch - top - 1;
@@ -58,7 +65,7 @@ static void layout(HDC d)
             th = (int)(tw * den / num);
         }
         ox = (cw - tw) / 2; oy = top;
-        px0 = 1; py0 = 1;
+        px0 = 1; py0 = 1; panelright = cw;
     }
     kx = ((long)tw << 16) / (TABLE_W * Q);
     ky = ((long)th << 16) / (TABLE_H * Q);
@@ -117,6 +124,20 @@ static void dropbank(HDC d)
    On <=4-color displays use an outlined court instead of dithering. */
 static int rich;
 
+/* Some Win16-compatible runtimes implement brush blits on a memory DC
+   but not USER FillRect. Retain the fast native path, with equivalent
+   PATCOPY fallback so a successful table-cache allocation is safe. */
+static void fill(HDC d, RECT *r, HBRUSH brush)
+{
+    HBRUSH old;
+    if (FillRect(d,r,brush)) return;
+    old=SelectObject(d,brush);
+    if(old) {
+        PatBlt(d,r->left,r->top,r->right-r->left,r->bottom-r->top,PATCOPY);
+        SelectObject(d,old);
+    }
+}
+
 static void tile(HDC d, int x, int y, int w, int h, HBRUSH brush)
 {
     RECT r;
@@ -124,67 +145,100 @@ static void tile(HDC d, int x, int y, int w, int h, HBRUSH brush)
     r.right = UX(x + w); r.bottom = UY(y + h);
     if (r.right <= r.left) r.right = r.left + 1;
     if (r.bottom <= r.top) r.bottom = r.top + 1;
-    FillRect(d, &r, brush);
+    fill(d, &r, brush);
 }
 
-/* Small original pixel portraits. Palette keys: hair/crown, skin,
-   dress, white apron/collar. Runs become rectangles at cache time. */
+/* Detailed 15 x 21 miniature playing-card portraits. Their fills group
+   equal colours into runs and stay in the existing static table cache. */
 static const char *alice[] = {
-    "...HHHHHH...",
-    "..HHHHHHHH..",
-    "..HHSSSSHH..",
-    "..HSSSSSSH..",
-    "..HSKSSKSH..",
-    "..HSSSSSSH..",
-    "..HHSSSSHH..",
-    "..HHHSSHHH..",
-    ".HHHHWWHHHH.",
-    "...DDWWDD...",
-    "..DDDWWDDD..",
-    ".DDDDWWDDDD.",
-    ".DDDWWWWDDD.",
-    "DDDDWWWWDDDD",
-    "DDDDWWWWDDDD",
-    "DDDDWWWWDDDD"
+    ".....hHHHhKK...",
+    "....hHHHHKKK...",
+    "...hKKKKKKKK...",
+    "...hHKKKKKKH...",
+    "..hHHHSSSHHHh..",
+    "..hHHSSSSsHHh..",
+    "..hHHKSSKsHHh..",
+    "..hHHSSSSSHHh..",
+    "..hHHSSRSsHHh..",
+    "..hHHHSSSHHHh..",
+    "..hHHHSSSHHHh..",
+    "..hHHHSSSHHHh..",
+    "..hHdDWWWDdHh..",
+    "...dDDWWWDDd...",
+    "..dDDWWWWWDDd..",
+    "..dSSWWWWWSSd..",
+    ".dDDDWWWWWDDDd.",
+    ".dDDDWWWWsDDDd.",
+    ".dDDDWWWWsDDDd.",
+    "dDDDDWWWWsDDDDd",
+    "dDDDWWWWWWWDDDd"
 };
 static const char *queen[] = {
-    "..H..H..H...",
-    "..HHHHHHH...",
-    "...HHHHH....",
-    "..HSSSSSH...",
-    "..HSSSSSH...",
-    "..HSKSKSH...",
-    "..HSSSSSH...",
-    "...SSDSS....",
-    "...SSSSS....",
-    "..WWSSSWW...",
-    ".WWWWWWWWW..",
-    "..DDDWDDD...",
-    ".DDDDWDDDD..",
-    "DDDDWWWDDDDD",
-    "DDDWWDWWDDDD",
-    "DDWWDDDWWDDD"
+    "...H...H...H...",
+    "...HHRHHHRHH...",
+    "....HHHRHHH....",
+    "....hhhhhhh....",
+    "...KKHHHHHKK...",
+    "...KKKSSSKKK...",
+    "...KKSSSSSKK...",
+    "...KKKSSKsKK...",
+    "...KKSSSSsKK...",
+    "...KKSRRRSKK...",
+    "....KKSSSKK....",
+    "...WWWSSSWWW...",
+    "..WWWsWWWsWWW..",
+    "...WWWKKKWWW...",
+    "..dDDDKHKDDDd..",
+    "..dDDDKHKDDDd..",
+    ".dDDHDKHKDHDDd.",
+    ".dDDDDKHKDDDDd.",
+    "dDDHDDKHKDDHDDd",
+    "dDDDDDKHKDDDDDd",
+    "dHHHHHKHKHHHHHd"
 };
 
 static void portrait(HDC d, int x, int y, const char **rows,
-                     HBRUSH hair, HBRUSH skin, HBRUSH dress)
+                     HBRUSH hair, HBRUSH hairshade, HBRUSH skin,
+                     HBRUSH skinshade, HBRUSH dress, HBRUSH shadow,
+                     HBRUSH accent)
 {
     int row, col, end;
-    HBRUSH b;
-    for (row = 0; row < 16; ++row) {
-        for (col = 0; col < 12; col = end) {
-            char key = rows[row][col];
-            end = col + 1;
-            while (end < 12 && rows[row][end] == key) ++end;
-            if (key == '.') continue;
-            b = key == 'H' ? hair : key == 'S' ? skin :
-                key == 'D' ? dress : key == 'K' ?
-                GetStockObject(BLACK_BRUSH) : GetStockObject(WHITE_BRUSH);
-            tile(d, x + col * 2, y + row * 2, (end-col)*2, 2, b);
-        }
+    HBRUSH b, black=GetStockObject(BLACK_BRUSH), white=GetStockObject(WHITE_BRUSH);
+    for(row=0;row<21;++row) for(col=0;col<15;col=end) {
+        char key=rows[row][col];
+        end=col+1;
+        while(end<15 && rows[row][end]==key) ++end;
+        if(key=='.') continue;
+        b=key=='H'?hair:key=='h'?hairshade:key=='S'?skin:
+          key=='s'?skinshade:key=='D'?dress:key=='d'?shadow:
+          key=='R'?accent:key=='K'?black:white;
+        tile(d,x+col*2,y+row*2,(end-col)*2,2,b);
     }
 }
 
+/* Card suits and little roses are just surface decoration. */
+static const char *suits[4][5]={
+    {" o o ","ooooo","ooooo"," ooo ","  o  "},
+    {"  o  "," ooo ","ooooo"," ooo ","  o  "},
+    {"  o  "," ooo ","ooooo","  o  "," ooo "},
+    {"  o  ","ooooo","ooooo","  o  "," ooo "}
+};
+static void suit(HDC d,int x,int y,int which,HBRUSH color)
+{
+    int j,k;
+    for(j=0;j<5;++j) for(k=0;k<5;++k)
+        if(suits[which][j][k]=='o') tile(d,x+k*2,y+j*2,2,2,color);
+}
+static void rose(HDC d,int x,int y,HBRUSH petals,HBRUSH rim,HBRUSH leaves)
+{
+    tile(d,x+2,y+4,2,7,leaves);
+    tile(d,x,y+7,2,2,leaves);
+    tile(d,x+4,y+8,2,2,leaves);
+    tile(d,x+1,y,4,5,rim);
+    tile(d,x,y+1,6,3,rim);
+    tile(d,x+1,y+1,4,3,petals);
+    tile(d,x+2,y+1,2,1,GetStockObject(WHITE_BRUSH));
+}
 static void heart(HDC d, int x, int y, HBRUSH b)
 {
     tile(d, x-3, y-2, 2, 2, b); tile(d, x+1, y-2, 2, 2, b);
@@ -200,11 +254,85 @@ static void boxart(HDC d, int x, int y, int w, int h,
     tile(d, x+2, y+2, w-4, h-4, inside);
 }
 
+/* A small static Cheshire Cat vignette uses spare space only.
+   Horizontal runs keep draw calls low; on short or monochrome modes
+   omit it entirely rather than sacrificing the game or controls. */
+static const char *cheshire[] = {
+    "....p........p..........",
+    "...pmp......pmp.........",
+    "...pmmppmmmmpmp.........",
+    "...pmmmmmmmmmmm.........",
+    "..pmpmmmmmmmpmmp....ppp.",
+    "..pmmyymmmmyymmp...pmmmp",
+    "..pmykymmmmykymp...pm..p",
+    "wwpmmpmmwwmpmmpww..pm...",
+    "..ppwwwwwwwwwwpp....pm..",
+    "wwpmmwkwkwkwmmpww....pm.",
+    "...ppwwwwwwwwppppp...pm.",
+    "......pmmmmmmppmmmp.mmp.",
+    ".....pmmmppmmmmppmmmmmp.",
+    ".....pmmppmmmmppmmmmpp..",
+    ".....ppmmmmppmmmmpp.....",
+    ".....pmmmm..pmmmmm......",
+    ".......dddddddddd.......",
+    ".....ddrrwrrrrrrrdd.....",
+    "...drrwwwrrrrwwrrrd.....",
+    "..drrrwwrrrwrrwwrrrrd...",
+    ".drrwrrrrrwwwrrrrwrrrd..",
+    "dddddddddddddddddddddddd",
+    ".......yyywwwwwww.......",
+    "........yywwwwww........",
+    "........yywwwwww........",
+    ".......yyyywwwwyy......."
+};
+static void catart(HDC d, HBRUSH red, HBRUSH wine, HBRUSH gold, HBRUSH white)
+{
+    int hres=GetDeviceCaps(d,HORZRES), vres=GetDeviceCaps(d,VERTRES);
+    int avail=ch-(py0+PANEL_ROWS*cy+8);
+    int sx,sy,x,y,row,col,end;
+    HBRUSH pink,purple,b;
+    RECT r;
+    if(!rich || !side || avail<46 || hres<1 || vres<1) return;
+    sy=avail/26;
+    for(;sy>=2;--sy) {
+        sx=(int)((long)sy*3*hres/(4L*vres));
+        if(sx<1) sx=1;
+        if(24*sx<=panelright-px0-4) break;
+    }
+    if(sy<2) return;
+    if(sy>5) {
+        sy=5;
+        sx=(int)((long)sy*3*hres/(4L*vres));
+        if(sx<1) sx=1;
+    }
+    pink=CreateSolidBrush(RGB(255,0,255));
+    purple=CreateSolidBrush(RGB(128,0,128));
+    if(!pink || !purple) {
+        if(pink) DeleteObject(pink);
+        if(purple) DeleteObject(purple);
+        return;
+    }
+    x=px0+(panelright-px0-24*sx)/2;
+    y=py0+PANEL_ROWS*cy+8+(avail-26*sy)/2;
+    for(row=0;row<26;++row) for(col=0;col<24;col=end) {
+        char c=cheshire[row][col];
+        end=col+1;
+        while(end<24 && cheshire[row][end]==c) ++end;
+        if(c=='.') continue;
+        b=c=='m'?pink:c=='p'?purple:c=='r'?red:c=='d'?wine:c=='y'?gold:c=='k'?GetStockObject(BLACK_BRUSH):white;
+        r.left=x+col*sx; r.right=x+end*sx;
+        r.top=y+row*sy; r.bottom=r.top+sy;
+        fill(d,&r,b);
+    }
+    DeleteObject(purple); DeleteObject(pink);
+}
+
 static void wonderland(HDC d)
 {
     static const int depth[] = {27, 36, 49, 68, 94, 129, 173, 224};
     static const int width[] = {26, 36, 48, 59, 65, 65, 65, 65};
     HBRUSH blue, red, gold, dress, wine, court, ink, white, oldbrush;
+    HBRUSH brass, shade, leaves;
     HPEN artpen, oldpen;
     POINT p[16];
     RECT r;
@@ -216,13 +344,19 @@ static void wonderland(HDC d)
     gold = rich ? CreateSolidBrush(RGB(255,255,0)) : white;
     dress = rich ? CreateSolidBrush(RGB(0,255,255)) : white;
     wine = rich ? CreateSolidBrush(RGB(128,0,0)) : ink;
-    court = rich ? CreateSolidBrush(RGB(0,128,128)) : ink;
+    court = rich ? CreateSolidBrush(RGB(128,0,128)) : ink;
+    brass = rich ? CreateSolidBrush(RGB(128,128,0)) : white;
+    shade = rich ? CreateSolidBrush(RGB(192,192,192)) : white;
+    leaves = rich ? CreateSolidBrush(RGB(0,128,0)) : ink;
     if (!blue) blue = ink;
     if (!red) red = white;
     if (!gold) gold = white;
     if (!dress) dress = white;
     if (!wine) wine = ink;
     if (!court) court = ink;
+    if (!brass) brass=white;
+    if (!shade) shade=white;
+    if (!leaves) leaves=ink;
     oldpen = SelectObject(d, GetStockObject(NULL_PEN));
     oldbrush = SelectObject(d, wine);
     /* The arch and lower apron make the cabinet a solid object. */
@@ -240,7 +374,7 @@ static void wonderland(HDC d)
     p[14].x=UX(8);p[14].y=UY(226);
     Polygon(d,p,15);
     /* Full-height checker court: a shallow horizon opens toward the player. */
-    artpen = CreatePen(PS_SOLID,1,rich ? RGB(0,128,128) : RGB(255,255,255));
+    artpen = CreatePen(PS_SOLID,1,rich ? RGB(128,0,128) : RGB(255,255,255));
     SelectObject(d,artpen ? artpen : GetStockObject(WHITE_PEN));
     SelectObject(d,rich ? court : GetStockObject(NULL_BRUSH));
     for(row=0;row<7;++row) {
@@ -262,10 +396,12 @@ static void wonderland(HDC d)
     for(x=0;x<3;++x) boxart(d,lanex[x]-5,41,10,8,gold,ink);
     /* Royal playing-card portraits, with corner pips and double frames. */
     boxart(d,19,104,36,49,gold,wine);
-    boxart(d,94,104,34,49,dress,blue);
-    portrait(d,25,114,queen,gold,white,red);
-    portrait(d,99,114,alice,gold,white,dress);
-    heart(d,25,108,red);heart(d,122,139,red);
+    boxart(d,94,104,34,49,gold,blue);
+    /* Insets and rich portrait art with a restrained gilded rim. */
+    boxart(d,21,106,32,45,brass,wine);
+    boxart(d,96,106,30,45,brass,blue);
+    portrait(d,22,107,queen,gold,brass,white,shade,red,wine,red);
+    portrait(d,96,107,alice,gold,brass,white,shade,dress,blue,red);
     /* Porcelain bumper caps on red pedestals. */
     for(x=0;x<3;++x) {
         SelectObject(d,wine);
@@ -278,12 +414,32 @@ static void wonderland(HDC d)
     }
     /* Jewel arch, brass shooter guide, and royal apron. */
     for(x=42;x<=118;x+=19) {
+        if(x==80) continue;
         tile(d,x,17,2,2,gold);tile(d,x-1,19,4,2,gold);tile(d,x,21,2,2,gold);
     }
+    /* White Rabbit's pocket watch, a painted crest above the lanes. */
+    SelectObject(d,GetStockObject(NULL_PEN));
+    SelectObject(d,brass);
+    Ellipse(d,UX(72),UY(12),UX(88),UY(27));
+    SelectObject(d,gold);
+    Ellipse(d,UX(73),UY(12),UX(87),UY(26));
+    tile(d,78,9,4,4,gold);
+    SelectObject(d,white);
+    Ellipse(d,UX(75),UY(14),UX(85),UY(24));
+    SelectObject(d,GetStockObject(BLACK_PEN));
+    MoveTo(d,UX(80),UY(15));LineTo(d,UX(80),UY(19));
+    LineTo(d,UX(83),UY(21));
+    SelectObject(d,GetStockObject(NULL_PEN));
     tile(d,147,104,2,121,gold);
     for(y=111;y<225;y+=12) tile(d,150,y,4,2,rich ? red : white);
-    tile(d,11,231,127,2,gold);
-    for(x=23;x<132;x+=24) heart(d,x,235,rich ? red : white);
+    /* Cabinet apron with alternating card suits and brass rivets. */
+    tile(d,11,230,127,1,brass);tile(d,11,232,127,1,gold);
+    for(x=0;x<4;++x) suit(d,22+x*29,234,x,rich?(x&1?gold:red):white);
+    /* Painted roses sit clear of the guide rails. */
+    rose(d,10,168,red,wine,leaves);
+    rose(d,130,168,red,wine,leaves);
+    tile(d,5,90,1,132,brass);
+    tile(d,7,96,1,124,gold);
     /* A small gilded key on a dark shield between the cards. */
     boxart(d,64,151,20,32,gold,blue);
     SelectObject(d,GetStockObject(WHITE_PEN));
@@ -292,24 +448,15 @@ static void wonderland(HDC d)
     MoveTo(d,UX(74),UY(166));LineTo(d,UX(74),UY(178));
     MoveTo(d,UX(74),UY(173));LineTo(d,UX(80),UY(173));
     MoveTo(d,UX(74),UY(177));LineTo(d,UX(78),UY(177));
-    /* The scoreboard is a matching cabinet panel, not a black void. */
+    /* Compact, dark scorecard, with a fine gold frame. No unused backglass. */
     if(side) {
-        r.left=px0-2;r.top=0;r.right=cw;r.bottom=ch;
-        FillRect(d,&r,gold);
-        r.left=px0;r.right=cw-2;r.top=2;r.bottom=ch-2;
-        FillRect(d,&r,blue);
-        /* Diamond inlay in the spare space below the controls. */
-        y=py0+16*cy;
-        if(ch-y>16) {
-            x=(px0+cw)/2;
-            p[0].x=x;p[0].y=y+2;
-            p[1].x=x+12;p[1].y=(y+ch)/2;
-            p[2].x=x;p[2].y=ch-5;
-            p[3].x=x-12;p[3].y=(y+ch)/2;
-            SelectObject(d,gold);Polygon(d,p,4);
-            p[0].y+=4;p[1].x-=4;p[2].y-=4;p[3].x+=4;
-            SelectObject(d,wine);Polygon(d,p,4);
-        }
+        r.left=px0-2; r.top=py0-2;
+        r.right=panelright+2; r.bottom=py0+PANEL_ROWS*cy+2;
+        fill(d,&r,gold);
+        r.left=px0; r.right=panelright;
+        r.top=py0; r.bottom=py0+PANEL_ROWS*cy;
+        fill(d,&r,ink);
+        catart(d,red,wine,gold,white);
     }
     SelectObject(d,oldbrush);SelectObject(d,oldpen);
     if(blue!=ink) DeleteObject(blue);
@@ -318,12 +465,15 @@ static void wonderland(HDC d)
     if(dress!=white) DeleteObject(dress);
     if(wine!=ink) DeleteObject(wine);
     if(court!=ink) DeleteObject(court);
+    if(brass!=white) DeleteObject(brass);
+    if(shade!=white) DeleteObject(shade);
+    if(leaves!=ink) DeleteObject(leaves);
 }
 
 static void table(HDC d)
 {
     int i, thick = UX(4)-UX(0);
-    HPEN rail, oldrail;
+    HPEN rail, oldrail, gild;
     wonderland(d);
     if(thick<3) thick=3;
     rail=CreatePen(PS_SOLID,thick,RGB(0,0,0));
@@ -335,7 +485,8 @@ static void table(HDC d)
         MoveTo(d,UX(s->ax),UY(s->ay));LineTo(d,UX(s->bx),UY(s->by));
     }
     SelectObject(d,oldrail);if(rail) DeleteObject(rail);
-    SelectObject(d, GetStockObject(WHITE_PEN));
+    gild=rich?CreatePen(PS_SOLID,1,RGB(255,255,0)):NULL;
+    SelectObject(d,gild?gild:GetStockObject(WHITE_PEN));
     SelectObject(d, GetStockObject(NULL_BRUSH));
     for (i = 0; i < NSEGS; ++i) {
         const TSEG *s = &segs[i];
@@ -343,6 +494,8 @@ static void table(HDC d)
         if (s->ay == 236 && s->by == 236) continue;   /* plunger: dynamic */
         line(d, UX(s->ax), UY(s->ay), UX(s->bx), UY(s->by));
     }
+    SelectObject(d,GetStockObject(WHITE_PEN));
+    if(gild) DeleteObject(gild);
     for (i = 0; i < 3; ++i) {
         Ellipse(d, UX(bumpx[i] - BUMP_R), UY(bumpy[i] - BUMP_R),
                 UX(bumpx[i] + BUMP_R) + 1, UY(bumpy[i] + BUMP_R) + 1);
@@ -711,24 +864,29 @@ static int needlayout;                  /* WM_SIZE could not get a DC   */
 static int paused, msgt, msgver, sound = 1, soundok;
 static char msg[24];
 /* Avoid reprinting every label whenever a score or message changes. */
-static char paneltext[15][40];
+static char paneltext[PANEL_ROWS][40];
 static unsigned panelvalid, paneldirty;
+static int panelfailed;
 
 static void say(char *s, int t) { lstrcpy(msg, s); msgt = t; ++msgver; }
 
 static void text(HDC d, int row, char *s)
 {
     RECT r;
-    int x = px0, y = py0 + row * cy;
+    int x = px0 + (side ? 2 : 0), y = py0 + row * cy;
     unsigned mask=1U<<row;
     if((panelvalid & mask) && lstrcmp(paneltext[row],s)==0) return;
-    lstrcpy(paneltext[row],s);paneldirty |= mask;
-    if (side) { r.left = x; r.right = cw-2; }
+    lstrcpy(paneltext[row],s);
+    if (side) { r.left = px0; r.right = panelright; }
     else { r.left = 0; r.right = cw; }
     r.top = y; r.bottom = y + cy;
-    if(ExtTextOut(d, x, y, ETO_OPAQUE, &r, s, lstrlen(s), NULL))
+    if(ExtTextOut(d, x, y, ETO_OPAQUE, &r, s, lstrlen(s), NULL)) {
         panelvalid |= mask;
-    else panelvalid &= ~mask;
+        paneldirty |= mask;
+    } else {
+        panelvalid &= ~mask;
+        panelfailed=1;
+    }
 }
 
 static void paneldraw(HDC d)
@@ -737,10 +895,10 @@ static void paneldraw(HDC d)
     char *m = msg;
 
     SetTextColor(d, RGB(255, 255, 255));
-    SetBkColor(d, rich && side ? RGB(0,0,128) : RGB(0,0,0));
+    SetBkColor(d, RGB(0,0,0));
     if (paused) m = "PAUSED - P";
     else if (!msgt) {
-        if (state == ST_OVER) m = "SPACE: NEW GAME";
+        if (state == ST_OVER) m = "SPACE: START";
         else if (state == ST_LANE) m = "HOLD SPACE";
         else m = "";
     }
@@ -751,22 +909,30 @@ static void paneldraw(HDC d)
         text(d, 1, m);
         return;
     }
+    if(rich) {
+        SetTextColor(d,RGB(255,255,0));
+        SetBkColor(d,RGB(128,0,0));
+    }
+    text(d, 0, "  WONDERLAND");
+    text(d, 1, " ROYAL PINBALL");
+    SetBkColor(d,RGB(0,0,0));
     if(rich) SetTextColor(d,RGB(255,255,0));
-    text(d, 0, "WONDERLAND");
-    text(d, 1, "ROYAL PINBALL");
-    SetTextColor(d,RGB(255,255,255));
     text(d, 2, "SCORE");
     wsprintf(s, "%ld", score); text(d, 3, s);
+    SetTextColor(d,RGB(255,255,255));
+    wsprintf(s, "HIGH %ld", best); text(d, 4, s);
     if (state == ST_OVER) lstrcpy(s, "GAME OVER");
     else wsprintf(s, "BALL %d OF %d", ballnum, BALLS_PER_GAME);
-    text(d, 4, s);
-    wsprintf(s, "HIGH %ld", best); text(d, 6, s);
-    wsprintf(s, "BONUS %d  X%d", bonus, mult); text(d, 7, s);
-    text(d, 9, m);
-    text(d, 11, "A     LEFT");
-    text(d, 12, "L     RIGHT");
-    text(d, 13, "SPACE PLUNGER");
-    text(d, 14, sound && soundok ? "P PAUSE  S SOUND" : "P PAUSE");
+    text(d, 5, s);
+    wsprintf(s, "BONUS %d X%d", bonus, mult); text(d, 6, s);
+    if(rich) SetTextColor(d,RGB(255,255,0));
+    text(d, 7, m);
+    SetTextColor(d,RGB(255,255,255));
+    text(d, 8, "A/L  FLIPPERS");
+    text(d, 9, "SPACE PLUNGER");
+    text(d, 10, "P    PAUSE");
+    text(d, 11, soundok ? (sound ? "S    SOUND ON" : "S    SOUND OFF") : "");
+
 }
 
 /* Rasterize text into the already allocated board, then transfer only
@@ -775,18 +941,24 @@ static void paneldraw(HDC d)
 static void panel(HDC screen)
 {
     HDC d=board ? board : screen;
-    int row,end,x=side ? px0 : 0,right=side ? cw-2 : cw;
-    paneldirty=0;
+    int row,end,x=side ? px0 : 0,right=side ? panelright : cw;
+    paneldirty=0; panelfailed=0;
     SelectObject(d,GetStockObject(SYSTEM_FIXED_FONT));
     SetROP2(d,R2_COPYPEN);
     paneldraw(d);
     if(!board) return;
-    for(row=0;row<15;row=end) {
+    for(row=0;row<PANEL_ROWS;row=end) {
         end=row+1;
         if(!(paneldirty & (1U<<row))) continue;
-        while(end<15 && (paneldirty & (1U<<end))) ++end;
+        while(end<PANEL_ROWS && (paneldirty & (1U<<end))) ++end;
         BitBlt(screen,x,py0+row*cy,right-x,(end-row)*cy,
                board,x,py0+row*cy,SRCCOPY);
+    }
+    /* If memory text is unavailable, paint the failed rows directly. */
+    if(panelfailed) {
+        SelectObject(screen,GetStockObject(SYSTEM_FIXED_FONT));
+        SetROP2(screen,R2_COPYPEN);
+        paneldraw(screen);
     }
 }
 
@@ -1004,6 +1176,10 @@ int PASCAL WinMain(HANDLE inst, HANDLE prev, LPSTR cmd, int show)
     WNDCLASS wc;
     HWND w;
     MSG msgq;
+    HDC screen;
+    TEXTMETRIC tm;
+    int sw, sh, ww, wh, fw=8, fh=8, clienth, panelw;
+    long num, den;
 
     if (!prev) {
         wc.style = 0;
@@ -1017,12 +1193,32 @@ int PASCAL WinMain(HANDLE inst, HANDLE prev, LPSTR cmd, int show)
         wc.lpszClassName = "TandyPinball";
         if (!RegisterClass(&wc)) return 1;
     }
+    sw=GetSystemMetrics(SM_CXSCREEN);
+    sh=GetSystemMetrics(SM_CYSCREEN);
+    screen=GetDC(NULL);
+    if(screen) {
+        SelectObject(screen,GetStockObject(SYSTEM_FIXED_FONT));
+        if(GetTextMetrics(screen,&tm)) {
+            if(tm.tmAveCharWidth>0) fw=tm.tmAveCharWidth;
+            if(tm.tmHeight>0) fh=tm.tmHeight;
+        }
+        ReleaseDC(NULL,screen);
+    }
+    /* Keep the playfield generously sized on short retro displays. On
+       larger ones, open a compact centered window rather than a desktop. */
+    wh = sh >= 400 ? (sh*4)/5 : (sh >= 300 ? sh-24 : sh);
+    clienth=wh-GetSystemMetrics(SM_CYCAPTION)-4;
+    if(clienth<1) clienth=1;
+    num=160L*3*sw; den=244L*4*sh;
+    panelw=PANEL_COLS*fw+16;
+    ww=(int)(clienth*num/den)+panelw;
+    if(ww>sw || clienth<PANEL_ROWS*fh+8) ww=sw;
     w = CreateWindow("TandyPinball",
                      GetSystemMetrics(SM_CXSCREEN) < 240 ?
                          "Wonderland" : "Wonderland Pinball",
                      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                     0, 0, GetSystemMetrics(SM_CXSCREEN),
-                     GetSystemMetrics(SM_CYSCREEN), NULL, NULL, inst, NULL);
+                     (sw-ww)/2, (sh-wh)/2, ww, wh,
+                     NULL, NULL, inst, NULL);
     if (!w) return 2;
     ShowWindow(w, show);
     UpdateWindow(w);
@@ -1033,3 +1229,4 @@ int PASCAL WinMain(HANDLE inst, HANDLE prev, LPSTR cmd, int show)
     (void)cmd;
     return (int)msgq.wParam;
 }
+
