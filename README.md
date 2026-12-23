@@ -40,7 +40,11 @@ The playfield adapts to the screen's shape. A narrow scorecard fits beside it on
 
 W16 completed this gameplay workload only **1.4% slower** than native Windows 3.0. Both runs used the same instrumented Win16 executable and scripted inputs in QEMU on an emulated 486 with 4 MB and VGA. This is a timer-driven gameplay comparison, not a physical 8088 or peak-throughput measurement. Both images above are actual captures.
 
-The final Royal game was also played in emulated VGA, EGA and CGA under W16. The earlier fast Windows version ran on a physical Tandy 1000 EX; the redesigned version's physical 8088 performance and the Tandy-specific W16 server qualification are still pending.
+The final Royal game was also played in emulated VGA, EGA, CGA and native Tandy mode 09h under W16. The earlier fast Windows version ran on a physical Tandy 1000 EX; the redesigned version's physical 8088 performance remains unverified.
+
+<a href="screenshots/tandy.png"><img src="screenshots/tandy.png" width="480" alt="Wonderland Royal Pinball in actual emulated Tandy 320×200 16-color graphics, after scoring 20 points"></a>
+
+**Tandy 1000 · 320×200×16.** Genuine emulated framebuffer capture after playing with the matched Tandy raw-key Nano-X server and Tandy-reservation ELKS kernel. Held Space, flippers, score and exit all worked. The older stock Tandy server also rendered and completed scripted gameplay; stock automatic raw-key support remains pending.
 
 ## Source
 
