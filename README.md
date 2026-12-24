@@ -19,7 +19,7 @@ Inspired by Alice's Wonderland: the Queen of Hearts, the White Rabbit's pocket w
 
 ## Play
 
-The 22,974-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
+The 26,380-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
 
 | Key | Action |
 | :--- | :--- |
@@ -29,9 +29,19 @@ The 22,974-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. 
 | **S** | Toggle sound on supported Tandy hardware |
 | **Alt+F4** | Quit |
 
+### Tandy sound effects
+
+Seven independently generated Wonderland effects are embedded as compact SN76489 register streams: flipper, plunger, bumper, rolling, Cheshire Cat bonus, ball drain and game over. No external audio files are needed. On a real-mode Tandy with the Windows sound device available, the game plays them from its original game events. Space starts a game; press and hold it again, then release to plunge. S toggles sound. Pausing, losing focus or quitting mutes the chip.
+
+Windows 3.0's approximately 55 ms timer coalesces the source's 10 ms register frames to the current state without stalling gameplay. The native ELKS build offers independent 10 ms sound scheduling on an idle real-mode Tandy, explicitly enabled with `MODE=TANDY wonderplay --tandy-sfx`. Do not run another sound player concurrently. The ordinary stock W16 sound-device stub does not provide PSG playback; use Windows 3.0 or the native ELKS build for audio testing.
+
+The embedded data matches the seven original VGM streams; register scheduling, game events, mute handling, physics and redraw regressions passed. The new sound effects have not yet been heard or timed on a physical Tandy.
+
 The playfield adapts to the screen's shape. A narrow scorecard fits beside it on wider displays and moves above it where needed. The Cheshire Cat appears only when there is room. Monochrome displays use a readable outlined table.
 
 ## Nearly native Windows performance on W16
+
+The following comparison is from the pre-sound-integration build.
 
 | Real-mode runtime | 300 game updates | Updates/sec | Score |
 | :--- | ---: | ---: | ---: |

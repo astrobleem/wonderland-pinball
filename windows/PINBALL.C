@@ -13,6 +13,7 @@
 #include <conio.h>
 #pragma intrinsic(outp)
 #include "PHYSICS.H"
+#include "SFXPLAY.H"
 
 /* ---- layout: table units to pixels ------------------------------------ */
 static int ox, oy;                  /* table origin in client pixels     */
@@ -966,64 +967,36 @@ static void panel(HDC screen)
 /* Direct PSG writes only in real mode, only with the Tandy ROM signature,
    and only while this app holds the Windows sound device, so it never
    talks over another sound user. Every exit path mutes all channels. */
-static int voicet[4];
+static FXPlayer sfxplayer;
+static DWORD fxclock;
 #define PSG 0xC0
-
+static void psgwrite(unsigned char byte)
+{
+    volatile unsigned char delay;
+    outp(PSG,byte);
+    /* Pace consecutive OUTs on the original TI PSG. */
+    for(delay=0;delay<4;delay++);
+}
 static void psgmute(void)
 {
-    int i;
-    for (i = 0; i < 4; ++i) outp(PSG, 0x9F | (i << 5));
-    voicet[0] = voicet[1] = voicet[2] = voicet[3] = 0;
+    fx_mute(&sfxplayer,psgwrite);
+    fxclock=GetTickCount();
 }
-
-static void tone(int ch, int hz, int ticks)
-{
-    unsigned div;
-    if (!soundok || !sound) return;
-    div = (unsigned)(111861L / hz);
-    if (div > 1023) div = 1023;
-    outp(PSG, 0x80 | (ch << 5) | (div & 15));
-    outp(PSG, (div >> 4) & 63);
-    outp(PSG, 0x90 | (ch << 5) | 2);
-    voicet[ch] = ticks;
-}
-
-static void noise(int ticks)
-{
-    if (!soundok || !sound) return;
-    outp(PSG, 0xE5);                    /* white noise, middle rate      */
-    outp(PSG, 0xF4);
-    voicet[3] = ticks;
-}
-
-static int dropt;                       /* falling drain tone            */
-
 static void sounds(unsigned ev)
 {
-    int i;
-    for (i = 0; i < 4; ++i)
-        if (voicet[i] && --voicet[i] == 0 && soundok)
-            outp(PSG, 0x9F | (i << 5));
-    if (dropt) {
-        --dropt;
-        tone(2, 220 + dropt * 40, 1);
-    }
-    if (ev & EV_FLIP) noise(1);
-    if (ev & EV_LAUNCH) noise(2);
-    if (ev & EV_SLING) tone(1, 660, 1);
-    if (ev & EV_BUMPER) tone(0, 1175, 1);
-    if (ev & EV_TARGET) tone(1, 392, 2);
-    if (ev & EV_LANE && lanes) tone(0, 1568, 2);
-    if (ev & EV_MULT) tone(0, 2093, 4);
-    if (ev & EV_SAVE) tone(0, 880, 3);
-    if (ev & EV_DRAIN) dropt = 8;
+    DWORD now;
+    if(!soundok||!sound)return;
+    now=GetTickCount();
+    fx_elapsed(&sfxplayer,now-fxclock,psgwrite);
+    fxclock=now;
+    fx_events(&sfxplayer,ev,state,vx>80||vx<-80||vy>80||vy<-80,psgwrite);
 }
 
 static int tandypsg(void)
 {
     unsigned char far *sig = (unsigned char far *)0xF000C000L;
     if (GetWinFlags() & WF_PMODE) return 0;
-    return *sig == 0x21;
+    return *sig == 0x21 && *((unsigned char far *)0xF000FFFEL) == 0xff;
 }
 
 /* ---- window ------------------------------------------------------------ */
@@ -1080,7 +1053,10 @@ LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         reset();
         soundok = tandypsg() && OpenSound() > 0;
         if (soundok) psgmute();
-        if (!SetTimer(w, 1, 55, NULL)) return -1L;
+        if (!SetTimer(w, 1, 55, NULL)) {
+            if (soundok) { psgmute(); CloseSound(); soundok=0; }
+            return -1L;
+        }
         return 0;
 
     case WM_SIZE:
@@ -1134,7 +1110,10 @@ LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         break;
 
     case WM_TIMER:
-        if (paused || IsIconic(w) || !cw) return 0;
+        if (paused || IsIconic(w) || !cw) {
+            if(soundok&&sfxplayer.cue)psgmute();
+            return 0;
+        }
         if (needlayout) { InvalidateRect(w, NULL, FALSE); return 0; }
         ev = tick();
         if (ev & EV_SAVE) say("BALL SAVED", 36);

@@ -4,6 +4,43 @@
 #include <sys/time.h>
 #include "nano-X.h"
 #include "physics.h"
+#ifndef RASTER_TEST
+#include <signal.h>
+#include <sys/utsname.h>
+#include "windows/SFXPLAY.H"
+static FXPlayer sfxplayer;
+static volatile unsigned char stop_sound;
+static int sfx_available, sound_enabled;
+static unsigned long sfx_clock;
+static void on_sound_signal(int sig) {(void)sig;stop_sound=1;}
+/* This is an explicit, real-mode Tandy-only user-space sound path.
+ * No writes on other hardware or in protected mode. */
+static int real_mode_sound(void)
+{
+    unsigned int flags;
+    asm volatile ("pushf; popw %0" : "=a" (flags));
+    if ((flags&0xf000U)==0xf000U)return 1;
+    asm volatile (".byte 0x0f,0x01,0xe0" : "=a" (flags));
+    return !(flags&1);
+}
+static int tandy_sound_machine(void)
+{
+    struct utsname os;
+    const unsigned char __far *rom=(const unsigned char __far *)0xf0000000UL;
+    if(uname(&os)||strcmp(os.machine,"ibmpc i8086")||!real_mode_sound())return 0;
+    return rom[0xc000U]==0x21&&rom[0xfffeU]==0xff;
+}
+static void psgwrite(unsigned char v)
+{
+    /* Each write is paced for the TI PSG on slow real-mode hardware. */
+    asm volatile ("outb %0,$0xc0; nop; nop; nop; nop; nop; nop;"
+                  "nop; nop; nop; nop; nop; nop" :: "a"(v));
+}
+static void sfx_mute(void)
+{
+    if(sfx_available)fx_mute(&sfxplayer,psgwrite);
+}
+#endif
 
 #define MAXW 160
 #define MAXH 244
@@ -364,6 +401,10 @@ static void set_paused(int next)
     if(paused==next)return;
     old=snapshot();paused=next;
     if(paused){setflip(0,0);setflip(1,0);cancelplunger();}
+#ifndef RASTER_TEST
+    if(paused)sfx_mute();
+#endif
+
     redraw(old,snapshot());panel(NULL);
 }
 #ifndef RASTER_TEST
@@ -377,6 +418,7 @@ static void advance(void)
 {
     struct frame old=snapshot();
     unsigned ev=tick();
+    if(sound_enabled&&fx_events(&sfxplayer,ev,state,vx>80||vx<-80||vy>80||vy<-80,psgwrite))sfx_clock=clock_ms();
     redraw(old,snapshot());
     if(notice_ticks)--notice_ticks;
     if(ev&EV_SAVE){strcpy(notice,"BALL SAVED");notice_ticks=36;}
@@ -405,12 +447,17 @@ static void bench(int full)
 }
 static void gameplay(int hold)
 {
-    unsigned long next=clock_ms()+STEP_MS,now;
+    unsigned long next=clock_ms()+STEP_MS,now,wait,elapsed;
     int l=0,r=0,s=0,down;
     GR_KEY key;
     GR_EVENT e;
     for(;;){
+        if(stop_sound)return;
         now=clock_ms();
+        if(sound_enabled&&!paused){
+            elapsed=now-sfx_clock;
+            if(elapsed>=10UL){fx_elapsed(&sfxplayer,elapsed,psgwrite);sfx_clock=now;}
+        }else sfx_clock=now;
         if((long)(now-next)>=0) {
             if(!paused&&(state!=ST_OVER||lang||rang)) {
                 if(l&&!--l)setflip(1,0);
@@ -422,7 +469,14 @@ static void gameplay(int hold)
             /* A slow display can overrun a tick. Always service one input
              * event before starting another tick so Q and Pause remain usable. */
             GrGetNextEventTimeout(&e,GR_TIMEOUT_POLL);
-        } else GrGetNextEventTimeout(&e,next-now);
+        } else {
+            wait=next-now;
+            if(sound_enabled&&!paused&&sfxplayer.cue){
+                elapsed=now-sfx_clock;
+                if(elapsed<10UL&&wait>10UL-elapsed)wait=10UL-elapsed;
+            }
+            GrGetNextEventTimeout(&e,wait);
+        }
         if(e.type==GR_EVENT_TYPE_EXPOSURE){expose(&e.exposure);continue;}
         if(e.type==GR_EVENT_TYPE_CLOSE_REQ)return;
         if(e.type==GR_EVENT_TYPE_FOCUS_OUT){
@@ -437,6 +491,9 @@ static void gameplay(int hold)
             set_paused(!paused);
             if(paused)l=r=s=0;
             continue;
+        }
+        if(down&&(key=='s'||key=='S')&&sfx_available){
+            sound_enabled=!sound_enabled;sfx_mute();sfx_clock=clock_ms();continue;
         }
         if(paused)continue;
         if(key=='a'||key=='A'||key==MWKEY_LEFT){setflip(1,down);if(!hold)l=5;}
@@ -453,13 +510,21 @@ int main(int argc,char **argv)
 {
     GR_SCREEN_INFO si;
     GR_WM_PROPERTIES wm;
-    int i,width,height,run=0,hold=0,monochrome=0;
+    int i,width,height,run=0,hold=0,monochrome=0,want_sound=0;
     for(i=1;i<argc;++i){
         if(!strcmp(argv[i],"--bench"))run=1;
         else if(!strcmp(argv[i],"--bench-full"))run=2;
         else if(!strcmp(argv[i],"--hold-keys"))hold=1;
         else if(!strcmp(argv[i],"--mono"))monochrome=1;
-        else {fprintf(stderr,"usage: wonder [--bench|--bench-full] [--hold-keys] [--mono]\n");return 2;}
+        else if(!strcmp(argv[i],"--tandy-sfx"))want_sound=1;
+        else {fprintf(stderr,"usage: wonder [--bench|--bench-full] [--hold-keys] [--mono] [--tandy-sfx]\n");return 2;}
+    }
+    if(want_sound){
+        if(run||!tandy_sound_machine()){
+            fprintf(stderr,"wonder: sound requires an idle real-mode Tandy; no I/O performed\n");
+            return 2;
+        }
+        if(signal(SIGINT,on_sound_signal)==SIG_ERR||signal(SIGTERM,on_sound_signal)==SIG_ERR)return 2;
     }
     if(GrOpen()<0){fprintf(stderr,"wonder: start Nano-X first\n");return 1;}
     GrGetScreenInfo(&si);
@@ -491,7 +556,9 @@ int main(int argc,char **argv)
                    GR_EVENT_MASK_KEY_UP|GR_EVENT_MASK_CLOSE_REQ|GR_EVENT_MASK_FOCUS_OUT);
     GrMapWindow(win);GrSetFocus(win);
     /* Mapping generates the initial exposure. Do not paint it twice. */
+    if(want_sound){sfx_available=sound_enabled=1;sfx_mute();sfx_clock=clock_ms();}
     if(run)bench(run==2);else gameplay(hold);
+    sfx_mute();
     GrDestroyGC(gc);GrDestroyWindow(win);GrClose();
     return 0;
 }
