@@ -63,4 +63,8 @@ Both versions live here:
 - **Windows 3.0 / W16:** [`windows/`](windows/) contains the Win16 source and build scripts. Build with Microsoft C 6 and LINK4 on DOS, or use Open Watcom on Linux: `WATCOM=/path/to/open-watcom sh windows/WBUILD.SH`.
 - **Native ELKS / Nano-X:** the original native port is in the repository root. Build `make MW=/path/to/microwindows/src build/wonder` with the IA16 ELKS toolchain and a matching small-model Nano-X client library. Copy the resulting `wonder` binary to `/root/wonder` on the ELKS machine; use `wonderplay` to start it with the configured Nano-X display. This port is a separate build, not the Win16 EXE.
 
+## License
+
+The original Wonderland Royal Pinball code, artwork, sound effects and compiled builds, including the Win16 build bundled by EPT, are [MIT licensed](LICENSE). Third-party dependencies retain their own licenses.
+
 Enjoy the rabbit hole.
