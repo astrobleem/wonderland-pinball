@@ -13,6 +13,7 @@
 #include <conio.h>
 #pragma intrinsic(outp)
 #include "PHYSICS.H"
+#define WL_FAR FAR
 #include "SFXPLAY.H"
 
 /* ---- layout: table units to pixels ------------------------------------ */
@@ -128,16 +129,24 @@ static int rich;
 /* Some Win16-compatible runtimes implement brush blits on a memory DC
    but not USER FillRect. Retain the fast native path, with equivalent
    PATCOPY fallback so a successful table-cache allocation is safe. */
-static void fill(HDC d, RECT *r, HBRUSH brush)
+static int fill(HDC d, RECT *r, HBRUSH brush)
 {
     HBRUSH old;
-    if (FillRect(d,r,brush)) return;
+    int ok;
+    if (FillRect(d,r,brush)) return 1;
     old=SelectObject(d,brush);
-    if(old) {
-        PatBlt(d,r->left,r->top,r->right-r->left,r->bottom-r->top,PATCOPY);
-        SelectObject(d,old);
-    }
+    if(!old) return 0;
+    ok=PatBlt(d,r->left,r->top,r->right-r->left,r->bottom-r->top,PATCOPY);
+    SelectObject(d,old);
+    return ok;
 }
+
+/* Small opaque portrait tile for the low-memory board path. No screen
+   capture, no palette guesses and no whole-board backing pixels. */
+static HDC artdc;
+static HBITMAP artbits,artold;
+static int arttry,artactive,artbad,artdx,artdy,artw,arth;
+static RECT artrect;
 
 static void tile(HDC d, int x, int y, int w, int h, HBRUSH brush)
 {
@@ -146,7 +155,12 @@ static void tile(HDC d, int x, int y, int w, int h, HBRUSH brush)
     r.right = UX(x + w); r.bottom = UY(y + h);
     if (r.right <= r.left) r.right = r.left + 1;
     if (r.bottom <= r.top) r.bottom = r.top + 1;
-    fill(d, &r, brush);
+    if(artactive) {
+        r.left+=artdx; r.right+=artdx;
+        r.top+=artdy; r.bottom+=artdy;
+        if(r.left<0 || r.top<0 || r.right>artw || r.bottom>arth ||
+           !fill(d,&r,brush)) artbad=1;
+    } else fill(d,&r,brush);
 }
 
 /* Detailed 15 x 21 miniature playing-card portraits. Their fills group
@@ -255,6 +269,81 @@ static void boxart(HDC d, int x, int y, int w, int h,
     tile(d, x+2, y+2, w-4, h-4, inside);
 }
 
+static void freeart(void)
+{
+    if(artdc) {
+        SelectObject(artdc,artold);
+        DeleteDC(artdc);
+        DeleteObject(artbits);
+        artdc=NULL;artbits=NULL;
+    }
+}
+
+static void card(HDC d,int which,HBRUSH gold,HBRUSH brass,HBRUSH wine,
+                 HBRUSH blue,HBRUSH white,HBRUSH shade,HBRUSH red,HBRUSH dress)
+{
+    if(!which) {
+        boxart(d,19,104,36,49,gold,wine);
+        boxart(d,21,106,32,45,brass,wine);
+        portrait(d,22,107,queen,gold,brass,white,shade,red,wine,red);
+    } else {
+        boxart(d,94,104,34,49,gold,blue);
+        boxart(d,96,106,30,45,brass,blue);
+        portrait(d,96,107,alice,gold,brass,white,shade,dress,blue,red);
+    }
+}
+
+static void cards(HDC d,int lowmem,HBRUSH gold,HBRUSH brass,HBRUSH wine,
+                  HBRUSH blue,HBRUSH white,HBRUSH shade,HBRUSH red,HBRUSH dress)
+{
+    int w,h,bpp;
+    /* One opaque portrait tile, never a full-board allocation. If it
+       cannot be obtained, keep the existing direct drawing. */
+    if(lowmem && rich && !arttry) {
+        arttry=1;
+        artrect.left=UX(19);artrect.right=UX(55);
+        artrect.top=UY(104);artrect.bottom=UY(153);
+        artw=artrect.right-artrect.left;
+        arth=artrect.bottom-artrect.top;
+        bpp=GetDeviceCaps(d,BITSPIXEL);
+        if(artw>0 && arth>0 && artrect.right<UX(94) &&
+           (long)((artw+1)/2+1)*arth<=3072L && bpp>0 && bpp<=4 &&
+           gold!=white && brass!=white && shade!=white && red!=white &&
+           wine!=GetStockObject(BLACK_BRUSH)) {
+            artdc=CreateCompatibleDC(d);
+            if(artdc) {
+                artbits=CreateCompatibleBitmap(d,artw,arth);
+                if(artbits) artold=SelectObject(artdc,artbits);
+                if(!artbits || !artold) {
+                    DeleteDC(artdc);
+                    if(artbits) DeleteObject(artbits);
+                    artdc=NULL;artbits=NULL;
+                } else {
+                    artbad=0;artactive=1;
+                    artdx=-artrect.left;artdy=-artrect.top;
+                    card(artdc,0,gold,brass,wine,blue,white,shade,red,dress);
+                    artactive=0;
+                    if(artbad) freeart();
+                }
+            }
+        }
+    }
+    w=artw;h=arth;
+    if(lowmem && artdc && BitBlt(d,artrect.left,artrect.top,w,h,artdc,0,0,SRCCOPY)) {
+        card(d,1,gold,brass,wine,blue,white,shade,red,dress);
+        return;
+    }
+    if(lowmem) freeart();
+    /* Preserve the original sequence even when subpixel scaling causes
+       the two portraits to overlap. An opaque frame repairs a partial blit. */
+    boxart(d,19,104,36,49,gold,wine);
+    boxart(d,94,104,34,49,gold,blue);
+    boxart(d,21,106,32,45,brass,wine);
+    boxart(d,96,106,30,45,brass,blue);
+    portrait(d,22,107,queen,gold,brass,white,shade,red,wine,red);
+    portrait(d,96,107,alice,gold,brass,white,shade,dress,blue,red);
+}
+
 /* A small static Cheshire Cat vignette uses spare space only.
    Horizontal runs keep draw calls low; on short or monochrome modes
    omit it entirely rather than sacrificing the game or controls. */
@@ -328,7 +417,7 @@ static void catart(HDC d, HBRUSH red, HBRUSH wine, HBRUSH gold, HBRUSH white)
     DeleteObject(purple); DeleteObject(pink);
 }
 
-static void wonderland(HDC d)
+static void wonderland(HDC d,int lowmem)
 {
     static const int depth[] = {27, 36, 49, 68, 94, 129, 173, 224};
     static const int width[] = {26, 36, 48, 59, 65, 65, 65, 65};
@@ -396,13 +485,7 @@ static void wonderland(HDC d)
     boxart(d,130,97,15,46,gold,ink);
     for(x=0;x<3;++x) boxart(d,lanex[x]-5,41,10,8,gold,ink);
     /* Royal playing-card portraits, with corner pips and double frames. */
-    boxart(d,19,104,36,49,gold,wine);
-    boxart(d,94,104,34,49,gold,blue);
-    /* Insets and rich portrait art with a restrained gilded rim. */
-    boxart(d,21,106,32,45,brass,wine);
-    boxart(d,96,106,30,45,brass,blue);
-    portrait(d,22,107,queen,gold,brass,white,shade,red,wine,red);
-    portrait(d,96,107,alice,gold,brass,white,shade,dress,blue,red);
+    cards(d,lowmem,gold,brass,wine,blue,white,shade,red,dress);
     /* Porcelain bumper caps on red pedestals. */
     for(x=0;x<3;++x) {
         SelectObject(d,wine);
@@ -471,11 +554,11 @@ static void wonderland(HDC d)
     if(leaves!=ink) DeleteObject(leaves);
 }
 
-static void table(HDC d)
+static void table(HDC d,int lowmem)
 {
     int i, thick = UX(4)-UX(0);
     HPEN rail, oldrail, gild;
-    wonderland(d);
+    wonderland(d,lowmem);
     if(thick<3) thick=3;
     rail=CreatePen(PS_SOLID,thick,RGB(0,0,0));
     oldrail=SelectObject(d,rail ? rail : GetStockObject(BLACK_PEN));
@@ -510,6 +593,7 @@ static void table(HDC d)
    is drawn directly, which is slower but correct. */
 static HDC board;
 static HBITMAP boardbits, oldbits;
+static int boardtry;
 /* Optional one-bit XOR masks replace expensive screen line rasterizing.
    The bitmaps are small enough for normal 640 KB. Allocation failures
    retain successively simpler cached or native-line fallbacks. */
@@ -544,6 +628,7 @@ static void freeflips(void)
 static void freeboard(void)
 {
     freeflips();
+    freeart(); arttry=boardtry=0;
     if (!board) return;
     SelectObject(board, oldbits);
     DeleteDC(board);
@@ -554,7 +639,8 @@ static void freeboard(void)
 
 static void cache(HDC d)
 {
-    if (board) return;
+    if (board || boardtry) return;
+    boardtry=1;
     rich = GetDeviceCaps(d, NUMCOLORS) >= 16;
     board = CreateCompatibleDC(d);
     if (!board) return;
@@ -567,7 +653,7 @@ static void cache(HDC d)
         return;
     }
     PatBlt(board, 0, 0, cw, ch, BLACKNESS);
-    table(board);
+    table(board,0);
 }
 
 /* ---- XOR-drawn moving parts -------------------------------------------- */
@@ -1012,7 +1098,7 @@ static void repaint(HWND w)
     cache(d);
     cacheflips(d);
     if (board) BitBlt(d, 0, 0, cw, ch, board, 0, 0, SRCCOPY);
-    else { PatBlt(d, 0, 0, cw, ch, BLACKNESS); table(d); }
+    else { PatBlt(d, 0, 0, cw, ch, BLACKNESS); table(d,1); }
     SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
     panelvalid=0;
     panel(d);

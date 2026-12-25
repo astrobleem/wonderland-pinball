@@ -61,7 +61,7 @@ static void fx_flush(FXPlayer *p,FXWrite write)
         p->sent[r]=p->reg[r];
     }
 }
-static const unsigned char *fx_data(unsigned cue)
+static WLPtr fx_data(unsigned cue)
 {
     switch(cue){
     case FX_ROLL:return wl_rolling;
