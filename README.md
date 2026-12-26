@@ -19,23 +19,23 @@ Inspired by Alice's Wonderland: the Queen of Hearts, the White Rabbit's pocket w
 
 ## Play
 
-The 26,380-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
+The 28,424-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
 
 | Key | Action |
 | :--- | :--- |
 | **Space** | Start a game; hold and release to launch the ball |
 | **A / L** | Left / right flipper |
 | **P** | Pause |
-| **S** | Toggle sound on supported Tandy hardware |
+| **S** | Toggle sound when a supported backend is available |
 | **Alt+F4** | Quit |
 
 ### Tandy sound effects
 
-Seven independently generated Wonderland effects are embedded as compact SN76489 register streams: flipper, plunger, bumper, rolling, Cheshire Cat bonus, ball drain and game over. No external audio files are needed. On a real-mode Tandy with the Windows sound device available, the game plays them from its original game events. Space starts a game; press and hold it again, then release to plunge. S toggles sound. Pausing, losing focus or quitting mutes the chip.
+The original seven effects are embedded as compact SN76489 register streams. Native real-mode Windows plays them only after the Tandy sound-device guard succeeds. No external audio files are needed.
 
-Windows 3.0's approximately 55 ms timer coalesces the source's 10 ms register frames to the current state without stalling gameplay. The native ELKS build offers independent 10 ms sound scheduling on an idle real-mode Tandy, explicitly enabled with `MODE=TANDY wonderplay --tandy-sfx`. Do not run another sound player concurrently. The ordinary stock W16 sound-device stub does not provide PSG playback; use Windows 3.0 or the native ELKS build for audio testing.
+A compatible W16 sound broker also supports Tandy PSG, PC speaker and AdLib routes when available. The Tandy broker uses short, lower-pitched flipper and bumper sounds and omits continuous rolling noise. This Tandy version has been heard and accepted on a real Tandy 1000 EX, using the matching development W16 runtime. The older W16 sound-device stub alone does not provide this playback.
 
-The embedded data matches the seven original VGM streams; register scheduling, game events, mute handling, physics and redraw regressions passed. The new sound effects have not yet been heard or timed on a physical Tandy.
+The game coalesces 10 ms source frames to its elapsed timer state. Pause, focus loss, S off and exit mute the active backend. The separate native ELKS build retains its explicit Tandy route: `MODE=TANDY wonderplay --tandy-sfx`.
 
 The playfield adapts to the screen's shape. A narrow scorecard fits beside it on wider displays and moves above it where needed. The Cheshire Cat appears only when there is room. Monochrome displays use a readable outlined table.
 
@@ -50,7 +50,7 @@ The following comparison is from the pre-sound-integration build.
 
 W16 completed this gameplay workload only **1.4% slower** than native Windows 3.0. Both runs used the same instrumented Win16 executable and scripted inputs in QEMU on an emulated 486 with 4 MB and VGA. This is a timer-driven gameplay comparison, not a physical 8088 or peak-throughput measurement. Both images above are actual captures.
 
-The final Royal game was also played in emulated VGA, EGA, CGA and native Tandy mode 09h under W16. The earlier fast Windows version ran on a physical Tandy 1000 EX; the redesigned version's physical 8088 performance remains unverified.
+The final Royal game was also played in emulated VGA, EGA, CGA and native Tandy mode 09h under W16. The earlier fast Windows version ran on a physical Tandy 1000 EX; the current W16 Tandy version has also completed physical gameplay and clean exit. No physical performance benchmark is claimed.
 
 <a href="screenshots/tandy.png"><img src="screenshots/tandy.png" width="480" alt="Wonderland Royal Pinball in actual emulated Tandy 320×200 16-color graphics, after scoring 20 points"></a>
 

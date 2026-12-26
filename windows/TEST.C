@@ -8,6 +8,7 @@
  */
 #ifdef HOSTMAIN
 #include <stdio.h>
+#include <limits.h>
 #else
 #define WINVER 0x0300
 #include <windows.h>
@@ -60,6 +61,101 @@ static long replay(unsigned long n)
         sum &= 0x0FFFFFFFL;
     }
     return sum;
+}
+
+/* A completed bank can be open when the ball enters its cabinet.
+ * Test exact tick admission, not a replacement simulation. */
+static void bankseed(void)
+{
+    reset(); newgame();
+    place(125,103,960,600);
+    targets=7; resettick=5; score=6500; bonus=6; hits=3; events=0;
+}
+
+static int bankclear(void)
+{
+    return state==ST_OVER || bx<=(134-BALL_R)*Q || bx>=(144+BALL_R)*Q ||
+           by<=(98-BALL_R)*Q || by>=(141+BALL_R)*Q;
+}
+
+static int target_reset_tests(void)
+{
+    int i, clear, cx,cy,cvx,cvy,cfx,cfy;
+    unsigned e, control;
+    /* Fractional Q6 positions immediately inside/on/outside every
+       radius-expanded edge, a live ball in the cabinet, and unrelated
+       plunger or playfield positions. */
+    static const struct { int x,y,dx,dy,xv,yv,hold; } cases[] = {
+        {139,120,0,0,0,0,1}, {137,106,0,0,-200,-100,1},
+        {141,132,0,0,-900,-500,1},
+        {134-BALL_R,118,1,0,-120,0,1},
+        {134-BALL_R,118,0,0,-120,0,0},
+        {134-BALL_R,118,-1,0,-120,0,0},
+        {144+BALL_R,120,-1,0,120,0,1},
+        {144+BALL_R,120,0,0,120,0,0},
+        {144+BALL_R,120,1,0,120,0,0},
+        {139,98-BALL_R,0,1,0,-120,1},
+        {139,98-BALL_R,0,0,0,-120,0},
+        {139,98-BALL_R,0,-1,0,-120,0},
+        {139,141+BALL_R,0,-1,0,120,1},
+        {139,141+BALL_R,0,0,0,120,0},
+        {139,141+BALL_R,0,1,0,120,0},
+        {125,120,0,0,0,0,0}, {150,120,0,0,0,0,0},
+        {139,80,0,0,0,0,0}, {139,150,0,0,0,0,0}
+    };
+
+    /* Naturally enter the pocket with the bank open, then reproduce the
+       actual failing reset tick. An otherwise identical open-bank
+       control must have exactly the same ball motion, score and events. */
+    bankseed(); run(4);
+    CHECK(bx==8651 && by==8274 && targets==7 && resettick==1);
+    resettick=TARGET_RESET;
+    control=tick(); cx=bx; cy=by; cvx=vx; cvy=vy; cfx=fx; cfy=fy;
+    CHECK(targets==7 && score==6500 && balls==3 && bonus==6 && hits==3);
+    bankseed(); run(4); e=tick();
+    CHECK(targets==7 && resettick==1 && !(e&EV_TARGET));
+    CHECK(bx==cx && by==cy && vx==cvx && vy==cvy && fx==cfx && fy==cfy);
+    CHECK(e==control && score==6500 && balls==3 && bonus==6 && hits==3);
+    for(i=0;i<120 && resettick;++i) {
+        clear=bankclear(); e=tick();
+        if(clear) CHECK(resettick==0 && targets==0 && (e&EV_TARGET));
+        else CHECK(resettick==1 && targets==7 && !(e&EV_TARGET));
+        CHECK(score==6500 && balls==3 && ballnum==1 && bonus==6 && hits==3);
+    }
+    CHECK(!resettick && ticks==59);
+
+    for(i=0;i<(int)(sizeof(cases)/sizeof(cases[0]));++i) {
+        reset(); newgame(); place(cases[i].x,cases[i].y,cases[i].xv,cases[i].yv);
+        bx+=cases[i].dx; by+=cases[i].dy;
+        targets=7; resettick=1; events=0;
+        CHECK(bankclear()!=cases[i].hold);
+        e=tick();
+        if(cases[i].hold) CHECK(targets==7 && resettick==1 && !(e&EV_TARGET));
+        else CHECK(resettick==0 && (e&EV_TARGET));
+        CHECK(balls==3 && ballnum==1);
+    }
+
+    /* An overlap may clear within the due tick. Rearm the next tick,
+       then a genuine new approach can knock down the raised target. */
+    reset(); newgame(); place(132,120,-1600,0);
+    targets=7; resettick=1; score=6500; bonus=6; hits=3; events=0;
+    e=tick(); CHECK(targets==7 && resettick==1 && !(e&EV_TARGET) && bankclear());
+    e=tick(); CHECK(targets==0 && resettick==0 && (e&EV_TARGET) && score==6500);
+    place(128,108,1200,0); e=tick();
+    CHECK((e&EV_TARGET) && (targets&1) && score==7000 && hits==4 && bonus==7);
+
+    /* Normal 30-tick deadline remains exact, including in the shooter
+       lane, and no stale position can hold an attract-mode bank open. */
+    reset(); newgame(); targets=7; resettick=TARGET_RESET; events=0;
+    for(i=1;i<TARGET_RESET;++i) {
+        e=tick(); CHECK(targets==7 && resettick==TARGET_RESET-i && !(e&EV_TARGET));
+    }
+    e=tick(); CHECK(targets==0 && !resettick && (e&EV_TARGET));
+    place(150,120,0,0); state=ST_LANE; targets=7; resettick=1; events=0;
+    e=tick(); CHECK(!resettick && targets==0 && (e&EV_TARGET));
+    place(139,120,0,0); state=ST_OVER; targets=7; resettick=1; events=0;
+    e=tick(); CHECK(!resettick && targets==0 && (e&EV_TARGET));
+    return 0;
 }
 
 static int tests(void)
@@ -205,6 +301,7 @@ static int tests(void)
     CHECK(targets == 7);
     run(TARGET_RESET + 1);
     CHECK(targets == 0);
+    i=target_reset_tests(); if(i) return i;
 
     /* Ball save once per ball, then drains count. */
     newgame(); run(2); plunge(CHARGE_MAX);
@@ -234,7 +331,7 @@ static int tests(void)
     {
         unsigned seed = 3;
         unsigned long t;
-#ifdef HOSTMAIN
+#if defined(HOSTMAIN) && UINT_MAX > 65535U
         unsigned long n = 2000000UL;
 #else
         unsigned long n = 20000UL;
@@ -264,7 +361,11 @@ static int tests(void)
     }
 
     /* Same input schedule, same result. */
-    CHECK(replay(3000) == 155063374L); /* preserved pre-optimization replay */
+    /* Unchanged original replay before the first unsafe cabinet reset.
+       Turn 2881 previously closed the bank on an occupied cabinet.
+       Corrected continuation delays the bank and changes later motion. */
+    CHECK(replay(2881) == 105103369L);
+    CHECK(replay(3000) == 169878777L);
     CHECK(replay(3000) == replay(3000));
     return 0;
 }

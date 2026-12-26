@@ -13,13 +13,14 @@ typedef struct {
     WLStream stream;
     unsigned reg[8], sent[8];
     unsigned char latch, cue, pending_over, last_state, remainder;
+    unsigned char tandy, idle;
 } FXPlayer;
 
 static void fx_mute(FXPlayer *p, FXWrite write)
 {
     unsigned i;
     p->stream.cur=p->stream.repeat=0;
-    p->cue=p->pending_over=p->remainder=0;
+    p->cue=p->pending_over=p->remainder=p->idle=0;
     p->latch=0;
     for(i=0;i<8;i++) p->reg[i]=p->sent[i]=(i&1)?15:0xffff;
     for(i=0;i<4;i++) write((unsigned char)(0x9f+(i<<5)));
@@ -80,6 +81,17 @@ static void fx_frame(FXPlayer *p)
     unsigned n=wl_next(&p->stream,bytes);
     fx_decode(p,bytes,n);
 }
+/* A Tandy idle heartbeat remains bounded, but use one in four timer
+ * callbacks. First idle callback follows every explicit mute/active
+ * transition immediately: the broker gets another opportunity to send
+ * a priority mute even if the previous credit was temporarily busy.
+ * Active cues and explicit pause/stop/transition mutes are not throttled. */
+static int fx_idle_due(FXPlayer *p)
+{
+    if(!p->tandy)return 1;
+    p->idle=(unsigned char)((p->idle+1)&3);
+    return p->idle==1;
+}
 static void fx_start(FXPlayer *p,unsigned cue,FXWrite write)
 {
     unsigned state=p->last_state;
@@ -87,8 +99,10 @@ static void fx_start(FXPlayer *p,unsigned cue,FXWrite write)
     fx_mute(p,write);
     p->last_state=(unsigned char)state;
     p->pending_over=(unsigned char)pending;
+    if(p->tandy&&cue==FX_ROLL)return;
     p->cue=(unsigned char)cue;
-    wl_begin(&p->stream,fx_data(cue));
+    wl_begin(&p->stream,p->tandy&&cue==FX_FLIP?wl_tandy_flip:
+             p->tandy&&cue==FX_BUMPER?wl_tandy_bumper:fx_data(cue));
     fx_frame(p);
     fx_flush(p,write);
 }
@@ -129,8 +143,8 @@ static int fx_events(FXPlayer *p,unsigned ev,unsigned state,int moving,FXWrite w
     /* Drain and game-over are uninterrupted; bonus is permitted to finish
        over lower-priority table chatter. Other impacts can retrigger. */
     if(cue && (p->cue<FX_BONUS || cue>=p->cue)){fx_start(p,cue,write);return 1;}
-    if(p->cue==FX_ROLL&&(state!=ST_PLAY||!moving))fx_mute(p,write);
-    if(!p->cue&&state==ST_PLAY&&moving){fx_start(p,FX_ROLL,write);return 1;}
+    if(p->cue==FX_ROLL&&(p->tandy||state!=ST_PLAY||!moving))fx_mute(p,write);
+    if(!p->tandy&&!p->cue&&state==ST_PLAY&&moving){fx_start(p,FX_ROLL,write);return 1;}
     return 0;
 }
 #endif

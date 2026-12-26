@@ -92,11 +92,13 @@ static const SGROUP sgroups[] = {
     {12,17,1*Q,159*Q, 77*Q,247*Q},  /* long rails / shooter */
     {17,21,41*Q,119*Q,25*Q, 41*Q},  /* rollover posts */
     {21,22,1*Q,21*Q, 95*Q,127*Q},   /* deflector */
-    {22,27,131*Q,147*Q,95*Q,144*Q},  /* target bank */
+    {22,27,(134-BALL_R)*Q,(144+BALL_R)*Q,
+           (98-BALL_R)*Q,(141+BALL_R)*Q}, /* target bank */
     {27,32,9*Q,49*Q,147*Q,210*Q},    /* left sling / lower guides */
     {32,37,99*Q,139*Q,147*Q,210*Q}   /* right sling / lower guides */
 };
 #define NSGROUPS ((int)(sizeof(sgroups)/sizeof(sgroups[0])))
+#define TARGET_BANK_GROUP 4  /* cabinet bounds expanded by BALL_R */
 
 /* Pop bumpers: centre and radius in table units. */
 static const int bumpx[3] = {56, 104, 80};
@@ -549,6 +551,18 @@ static void cancelplunger(void)
     charge = 0;
 }
 
+/* Closing the drop bank can trap a ball that entered the open cabinet.
+   Use the cabinet/target group's existing radius-expanded bounds, not
+   just the target line: a ball beyond the mouth can still be inside.
+   Tangent edges are clear, as in contact(); the separate shooter lane
+   and the rest of the table must not hold the bank open. */
+static int targetbank_clear(void)
+{
+    const SGROUP *bank = &sgroups[TARGET_BANK_GROUP];
+    return state == ST_OVER || bx <= bank->xmin || bx >= bank->xmax ||
+           by <= bank->ymin || by >= bank->ymax;
+}
+
 /* One 55 ms timer tick. Returns and clears the event mask. */
 static unsigned tick(void)
 {
@@ -559,10 +573,13 @@ static unsigned tick(void)
     if (plungekey && state == ST_LANE && charge >= 0 &&
         charge < CHARGE_MAX) ++charge;
     if (saveticks > 0 && state == ST_PLAY) --saveticks;
-    if (resettick > 0 && --resettick == 0) {
+    if (resettick > 1) --resettick;
+    else if (resettick == 1 && targetbank_clear()) {
+        resettick = 0;
         targets = 0;
         events |= EV_TARGET;
     }
+    /* A due reset stays at one until the live ball has cleared. */
     for (i = 0; i < SUBSTEPS; ++i) substep();
 
     /* Integer physics can balance a ball on a post tip forever. If a live

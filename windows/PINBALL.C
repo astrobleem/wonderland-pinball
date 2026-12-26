@@ -15,6 +15,7 @@
 #include "PHYSICS.H"
 #define WL_FAR FAR
 #include "SFXPLAY.H"
+#include "SFXWIRE.H"
 
 /* ---- layout: table units to pixels ------------------------------------ */
 static int ox, oy;                  /* table origin in client pixels     */
@@ -954,20 +955,39 @@ static char msg[24];
 static char paneltext[PANEL_ROWS][40];
 static unsigned panelvalid, paneldirty;
 static int panelfailed;
+static int panelstyle;
+enum { P_WHITE, P_GOLD, P_HEADER };
 
 static void say(char *s, int t) { lstrcpy(msg, s); msgt = t; ++msgver; }
 
-static void text(HDC d, int row, char *s)
+/* All panel strings are local ASCII and bounded by the existing
+ * 40-byte row. Compare/copy in game memory, not through 16-bit WinAPI
+ * string thunks. An unchanged row needs neither colour nor drawing. */
+static void text(HDC d, int row, char *s, int style)
 {
     RECT r;
+    char *old=paneltext[row];
+    unsigned n=0;
     int x = px0 + (side ? 2 : 0), y = py0 + row * cy;
     unsigned mask=1U<<row;
-    if((panelvalid & mask) && lstrcmp(paneltext[row],s)==0) return;
-    lstrcpy(paneltext[row],s);
+    if(panelvalid & mask) {
+        while(n<sizeof(paneltext[0])-1 && s[n]==old[n]) {
+            if(!s[n]) return;
+            n++;
+        }
+        if(!s[n]&&!old[n])return;
+    }
+    while(n<sizeof(paneltext[0])-1 && s[n]) {old[n]=s[n];n++;}
+    old[n]=0;
+    if(panelstyle!=style) {
+        SetTextColor(d,style==P_WHITE?RGB(255,255,255):RGB(255,255,0));
+        SetBkColor(d,style==P_HEADER?RGB(128,0,0):RGB(0,0,0));
+        panelstyle=style;
+    }
     if (side) { r.left = px0; r.right = panelright; }
     else { r.left = 0; r.right = cw; }
     r.top = y; r.bottom = y + cy;
-    if(ExtTextOut(d, x, y, ETO_OPAQUE, &r, s, lstrlen(s), NULL)) {
+    if(ExtTextOut(d, x, y, ETO_OPAQUE, &r, s, n, NULL)) {
         panelvalid |= mask;
         paneldirty |= mask;
     } else {
@@ -980,9 +1000,9 @@ static void paneldraw(HDC d)
 {
     char s[40];
     char *m = msg;
+    int accent=rich?P_GOLD:P_WHITE, header=rich?P_HEADER:P_WHITE;
 
-    SetTextColor(d, RGB(255, 255, 255));
-    SetBkColor(d, RGB(0,0,0));
+    panelstyle=-1;  /* memory and screen DC selections are independent */
     if (paused) m = "PAUSED - P";
     else if (!msgt) {
         if (state == ST_OVER) m = "SPACE: START";
@@ -992,47 +1012,52 @@ static void paneldraw(HDC d)
     if (!side) {
         if (state == ST_OVER && score == 0) wsprintf(s, "HIGH %ld", best);
         else wsprintf(s, "%ld  BALL %d", score, ballnum);
-        text(d, 0, s);
-        text(d, 1, m);
+        text(d, 0, s,P_WHITE);
+        text(d, 1, m,P_WHITE);
         return;
     }
-    if(rich) {
-        SetTextColor(d,RGB(255,255,0));
-        SetBkColor(d,RGB(128,0,0));
-    }
-    text(d, 0, "  WONDERLAND");
-    text(d, 1, " ROYAL PINBALL");
-    SetBkColor(d,RGB(0,0,0));
-    if(rich) SetTextColor(d,RGB(255,255,0));
-    text(d, 2, "SCORE");
-    wsprintf(s, "%ld", score); text(d, 3, s);
-    SetTextColor(d,RGB(255,255,255));
-    wsprintf(s, "HIGH %ld", best); text(d, 4, s);
+    text(d, 0, "  WONDERLAND",header);
+    text(d, 1, " ROYAL PINBALL",header);
+    text(d, 2, "SCORE",accent);
+    wsprintf(s, "%ld", score); text(d, 3, s,accent);
+    wsprintf(s, "HIGH %ld", best); text(d, 4, s,P_WHITE);
     if (state == ST_OVER) lstrcpy(s, "GAME OVER");
     else wsprintf(s, "BALL %d OF %d", ballnum, BALLS_PER_GAME);
-    text(d, 5, s);
-    wsprintf(s, "BONUS %d X%d", bonus, mult); text(d, 6, s);
-    if(rich) SetTextColor(d,RGB(255,255,0));
-    text(d, 7, m);
-    SetTextColor(d,RGB(255,255,255));
-    text(d, 8, "A/L  FLIPPERS");
-    text(d, 9, "SPACE PLUNGER");
-    text(d, 10, "P    PAUSE");
-    text(d, 11, soundok ? (sound ? "S    SOUND ON" : "S    SOUND OFF") : "");
-
+    text(d, 5, s,P_WHITE);
+    wsprintf(s, "BONUS %d X%d", bonus, mult); text(d, 6, s,P_WHITE);
+    text(d, 7, m,accent);
+    text(d, 8, "A/L  FLIPPERS",P_WHITE);
+    text(d, 9, "SPACE PLUNGER",P_WHITE);
+    text(d, 10, "P    PAUSE",P_WHITE);
+    text(d, 11, soundok ? (sound ? "S    SOUND ON" : "S    SOUND OFF") : "",P_WHITE);
 }
 
 /* Rasterize text into the already allocated board, then transfer only
    changed row runs. This avoids a display-driver flush for each glyph row;
    the direct path remains correct when the board cannot be allocated. */
-static void panel(HDC screen)
+static void panel_prepare(HDC d)
 {
-    HDC d=board ? board : screen;
-    int row,end,x=side ? px0 : 0,right=side ? panelright : cw;
     paneldirty=0; panelfailed=0;
     SelectObject(d,GetStockObject(SYSTEM_FIXED_FONT));
     SetROP2(d,R2_COPYPEN);
     paneldraw(d);
+}
+
+/* If memory text is unavailable, paint only failed rows after the copy. */
+static void panel_fallback(HDC screen)
+{
+    if(panelfailed) {
+        SelectObject(screen,GetStockObject(SYSTEM_FIXED_FONT));
+        SetROP2(screen,R2_COPYPEN);
+        paneldraw(screen);
+    }
+}
+
+static void panel(HDC screen)
+{
+    HDC d=board ? board : screen;
+    int row,end,x=side ? px0 : 0,right=side ? panelright : cw;
+    panel_prepare(d);
     if(!board) return;
     for(row=0;row<PANEL_ROWS;row=end) {
         end=row+1;
@@ -1041,12 +1066,7 @@ static void panel(HDC screen)
         BitBlt(screen,x,py0+row*cy,right-x,(end-row)*cy,
                board,x,py0+row*cy,SRCCOPY);
     }
-    /* If memory text is unavailable, paint the failed rows directly. */
-    if(panelfailed) {
-        SelectObject(screen,GetStockObject(SYSTEM_FIXED_FONT));
-        SetROP2(screen,R2_COPYPEN);
-        paneldraw(screen);
-    }
+    panel_fallback(screen);
 }
 
 /* ---- sound: Tandy PSG, guarded ----------------------------------------- */
@@ -1055,6 +1075,46 @@ static void panel(HDC screen)
    talks over another sound user. Every exit path mutes all channels. */
 static FXPlayer sfxplayer;
 static DWORD fxclock;
+/* Optional W16 broker. No private static imports: real Windows keeps its
+ * existing Tandy ROM + actual OpenSound path. The broker owns all new I/O. */
+typedef WORD (FAR PASCAL *FXAcquire)(void);
+typedef WORD (FAR PASCAL *FXFrame)(const FXSoundFrame FAR *);
+typedef void (FAR PASCAL *FXRelease)(void);
+static FXFrame fxframe;
+static FXRelease fxrelease;
+static FXSoundFrame fxwire;
+static void fxnowrite(unsigned char v){(void)v;}
+static int broker_open(void)
+{
+    HMODULE h=GetModuleHandle("W16SFX");
+    FXAcquire acquire;
+    WORD backend;
+    if(!h)return -1; /* not W16, use original sound-device path */
+    acquire=(FXAcquire)GetProcAddress(h,"Acquire");
+    fxframe=(FXFrame)GetProcAddress(h,"Frame");
+    fxrelease=(FXRelease)GetProcAddress(h,"Release");
+    if(!acquire||!fxframe||!fxrelease){fxframe=0;fxrelease=0;return 0;}
+    backend=acquire();
+    if(!backend||backend>FXS_SPEAKER){fxframe=0;fxrelease=0;return 0;}
+    sfxplayer.tandy=(backend==FXS_TANDY);
+    return 1;
+}
+static void broker_frame(int restart)
+{
+    unsigned i;
+    if(!fxframe)return;
+    fxwire.cue=sfxplayer.cue;fxwire.retrigger=restart!=0;fxwire.ticks=5;
+    for(i=0;i<8;i++)fxwire.reg[i]=sfxplayer.reg[i];
+    if(!fxs_valid(&fxwire)||!fxframe((const FXSoundFrame FAR *)&fxwire)){
+        fxrelease();fxframe=0;fxrelease=0;soundok=0;
+    }
+}
+/* The explicit mute path still calls broker_frame directly. Only
+ * redundant idle states are allowed to reduce Tandy IPC load. */
+static void broker_idle(void)
+{
+    if(fxframe&&fx_idle_due(&sfxplayer))broker_frame(0);
+}
 #define PSG 0xC0
 static void psgwrite(unsigned char byte)
 {
@@ -1065,17 +1125,34 @@ static void psgwrite(unsigned char byte)
 }
 static void psgmute(void)
 {
-    fx_mute(&sfxplayer,psgwrite);
+    fx_mute(&sfxplayer,fxframe?fxnowrite:psgwrite);
+    if(fxframe)broker_frame(0);
     fxclock=GetTickCount();
+}
+static void soundclose(void)
+{
+    if(fxrelease){fxrelease();fxframe=0;fxrelease=0;}
+    else if(soundok){psgmute();CloseSound();}
+    soundok=0;
 }
 static void sounds(unsigned ev)
 {
     DWORD now;
-    if(!soundok||!sound)return;
+    int restart;
+    unsigned oldcue;
+    FXWrite write;
+    if(!soundok)return;
+    if(!sound){broker_idle();return;}
+    write=fxframe?fxnowrite:psgwrite;
+    oldcue=sfxplayer.cue;
     now=GetTickCount();
-    fx_elapsed(&sfxplayer,now-fxclock,psgwrite);
+    fx_elapsed(&sfxplayer,now-fxclock,write);
     fxclock=now;
-    fx_events(&sfxplayer,ev,state,vx>80||vx<-80||vy>80||vy<-80,psgwrite);
+    restart=fx_events(&sfxplayer,ev,state,vx>80||vx<-80||vy>80||vy<-80,write);
+    if(fxframe){
+        if(!restart&&!oldcue&&!sfxplayer.cue)broker_idle();
+        else broker_frame(restart||oldcue!=sfxplayer.cue);
+    }
 }
 
 static int tandypsg(void)
@@ -1097,11 +1174,19 @@ static void repaint(HWND w)
     }
     cache(d);
     cacheflips(d);
-    if (board) BitBlt(d, 0, 0, cw, ch, board, 0, 0, SRCCOPY);
-    else { PatBlt(d, 0, 0, cw, ch, BLACKNESS); table(d,1); }
-    SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
     panelvalid=0;
-    panel(d);
+    if (board) {
+        /* Include every panel label in the same initial static presentation. */
+        panel_prepare(board);
+        BitBlt(d, 0, 0, cw, ch, board, 0, 0, SRCCOPY);
+        SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+        panel_fallback(d);
+    } else {
+        PatBlt(d, 0, 0, cw, ch, BLACKNESS);
+        table(d,1);
+        SelectObject(d, GetStockObject(SYSTEM_FIXED_FONT));
+        panel(d);
+    }
     shown.on = 0;
     update(d);
     ReleaseDC(w, d);
@@ -1137,10 +1222,11 @@ LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_CREATE:
         reset();
-        soundok = tandypsg() && OpenSound() > 0;
+        soundok=broker_open();
+        if(soundok<0)soundok=tandypsg() && OpenSound() > 0;
         if (soundok) psgmute();
         if (!SetTimer(w, 1, 55, NULL)) {
-            if (soundok) { psgmute(); CloseSound(); soundok=0; }
+            soundclose();
             return -1L;
         }
         return 0;
@@ -1198,9 +1284,10 @@ LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (paused || IsIconic(w) || !cw) {
             if(soundok&&sfxplayer.cue)psgmute();
+            else if(soundok&&fxframe)broker_idle();
             return 0;
         }
-        if (needlayout) { InvalidateRect(w, NULL, FALSE); return 0; }
+        if (needlayout || !shown.on) { InvalidateRect(w, NULL, FALSE); return 0; }
         ev = tick();
         if (ev & EV_SAVE) say("BALL SAVED", 36);
         if (ev & EV_MULT) {
@@ -1233,7 +1320,7 @@ LONG FAR PASCAL WINPROC_EXPORT WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 
     case WM_DESTROY:
         KillTimer(w, 1);
-        if (soundok) { psgmute(); CloseSound(); }
+        soundclose();
         freeboard();
         PostQuitMessage(0);
         return 0;
@@ -1290,8 +1377,9 @@ int PASCAL WinMain(HANDLE inst, HANDLE prev, LPSTR cmd, int show)
                      (sw-ww)/2, (sh-wh)/2, ww, wh,
                      NULL, NULL, inst, NULL);
     if (!w) return 2;
+    /* Let the ordinary message loop combine pending map/exposure paints.
+       Synchronous UpdateWindow here presented the whole table twice. */
     ShowWindow(w, show);
-    UpdateWindow(w);
     while (GetMessage(&msgq, NULL, 0, 0)) {
         TranslateMessage(&msgq);
         DispatchMessage(&msgq);

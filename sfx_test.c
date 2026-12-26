@@ -5,13 +5,14 @@
 #include "physics.h"
 #include "windows/SFXPLAY.H"
 
-static unsigned hw[8], writes, latched;
+static unsigned hw[8], writes, latched, noise_writes;
 static void record(unsigned char v)
 {
     unsigned i;
     ++writes;
     if(v&128){
         i=latched=(v>>4)&7;
+        if(i==6||(i==7&&(v&15)!=15))noise_writes++;
         if(i&1) hw[i]=v&15;
         else if(i==6)hw[i]=v&7;
         else hw[i]=(hw[i]&0x3f0)|(v&15);
@@ -103,6 +104,65 @@ static void gameplay_cues(void)
     fx_elapsed(&p,760,record);assert(p.cue==FX_OVER);
     fx_elapsed(&p,1200,record);assert(!p.cue);silent();
 }
+/* Actual Tandy broker mapping: no rolling/no audible noise on two
+ * impacts, remaining cues still the original register states. */
+static void tandy_impact(unsigned cue,unsigned duration,unsigned step)
+{
+    FXPlayer p; unsigned t=0,loud=0;
+    memset(&p,0,sizeof p); p.tandy=1;fx_mute(&p,record);
+    noise_writes=0;fx_start(&p,cue,record);
+    while(p.cue){
+        assert(!noise_writes&&p.reg[7]==15&&p.reg[5]==15);
+        if(cue==FX_FLIP)assert(p.reg[0]==448||p.reg[0]==560||p.reg[0]==744);
+        else {assert(cue==FX_BUMPER&&p.reg[0]==560&&p.reg[2]==280);}
+        if(p.reg[1]<15)loud++;
+        check(&p);assert(t<=duration);t+=step;fx_elapsed(&p,step,record);
+    }
+    assert(loud&&t>=duration&&t<duration+step);silent();
+}
+static void tandy_same(unsigned cue,unsigned duration)
+{
+    FXPlayer a,b;unsigned t;
+    memset(&a,0,sizeof a);memset(&b,0,sizeof b);b.tandy=1;
+    fx_mute(&a,record);fx_mute(&b,record);
+    fx_start(&a,cue,record);fx_start(&b,cue,record);
+    for(t=0;t<duration+10;t+=10){
+        assert(a.cue==b.cue&&!memcmp(a.reg,b.reg,sizeof a.reg));
+        fx_elapsed(&a,10,record);fx_elapsed(&b,10,record);
+    }
+}
+static void tandy_cues(void)
+{
+    FXPlayer p;unsigned i,n=0,w;
+    memset(&p,0,sizeof p);p.tandy=1;fx_mute(&p,record);w=writes;
+    for(i=0;i<600;i++){
+        fx_elapsed(&p,55,record);
+        assert(!fx_events(&p,0,ST_PLAY,1,record));
+        assert(!p.cue);silent();n+=fx_idle_due(&p);
+    }
+    assert(w==writes&&n==150);
+    fx_start(&p,FX_ROLL,record);assert(!p.cue);silent();
+    tandy_impact(FX_FLIP,80,10);tandy_impact(FX_FLIP,80,55);
+    tandy_impact(FX_BUMPER,140,10);tandy_impact(FX_BUMPER,140,55);
+    tandy_same(FX_PLUNGE,560);tandy_same(FX_BONUS,920);
+    tandy_same(FX_DRAIN,760);tandy_same(FX_OVER,1200);
+    reset();setplunger(1);setplunger(0);tick();setflip(1,1);
+    assert(tick()&EV_FLIP);
+    assert(fx_events(&p,EV_FLIP,ST_PLAY,1,record));
+    assert(p.cue==FX_FLIP&&p.reg[7]==15);
+    fx_mute(&p,record);assert(fx_idle_due(&p));assert(!fx_idle_due(&p));
+    assert(!fx_idle_due(&p));assert(!fx_idle_due(&p));assert(fx_idle_due(&p));
+    state=ST_PLAY;bx=bumpx[0]*Q;by=(bumpy[0]-14)*Q;vx=0;vy=400;fx=fy=0;
+    assert(tick()&EV_BUMPER);
+    assert(fx_events(&p,EV_BUMPER,ST_PLAY,1,record));
+    assert(p.cue==FX_BUMPER&&p.reg[7]==15);
+    fx_elapsed(&p,500,record);assert(!p.cue);silent();
+    assert(!fx_events(&p,0,ST_PLAY,1,record));assert(fx_idle_due(&p));
+    assert(fx_events(&p,EV_DRAIN|EV_OVER,ST_OVER,0,record));
+    assert(p.cue==FX_DRAIN);fx_elapsed(&p,760,record);assert(p.cue==FX_OVER);
+    fx_elapsed(&p,1200,record);assert(!p.cue);silent();assert(p.tandy);
+    puts("Tandy: no rolling, pitched impacts, original four other cues and bounded idle PASS");
+}
 int main(void)
 {
     FXPlayer p;
@@ -126,6 +186,7 @@ int main(void)
     assert(!fx_events(&p,0,ST_LANE,0,record)&&!p.cue);silent();
     fx_start(&p,FX_BUMPER,record);fx_mute(&p,record);silent();assert(!p.cue);
     gameplay_cues();
+    tandy_cues();
     puts("Seven existing PSG cues: original register states, 10/55ms deadlines, loop, priority, drain/gameover and mute PASS");
     return 0;
 }

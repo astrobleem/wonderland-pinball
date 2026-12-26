@@ -119,6 +119,32 @@ static const unsigned char WL_FAR wl_bumper[] = {
     0xFE, 0x01, 0xFF, 0xFF
 };
 
+/* Tandy broker only: two short pitched cabinet hits, no noise voice.
+ * 3.579545 MHz PSG clock: flipper ~250 -> 200 -> 150 Hz,
+ * bumper ~200 Hz plus a quieter octave. Lowest whole-octave shifts
+ * preserving the complete cue shape; 10ms frames, bounded decay.
+ * All other cues retain their original supplied register streams. */
+static const unsigned char WL_FAR wl_tandy_flip[] = {
+    4,0x9F,0xBF,0xDF,0xFF,
+    3,0x80,0x1C,0x93, /* 0ms, divider 448 */
+    0,
+    3,0x80,0x23,0x95, /* 20ms, divider 560 */
+    0,
+    3,0x88,0x2E,0x98, /* 40ms, divider 744 */
+    0,
+    1,0x9B,           /* 60ms */
+    0,0xFF
+};
+static const unsigned char WL_FAR wl_tandy_bumper[] = {
+    4,0x9F,0xBF,0xDF,0xFF,
+    6,0x80,0x23,0xA8,0x11,0x93,0xB7, /* 0ms, dividers 560, 280 */
+    0,0,
+    2,0x94,0xB9,0,0,                 /* 30ms */
+    2,0x96,0xBB,0,0,                 /* 60ms */
+    2,0x98,0xBF,0,0,                 /* 90ms */
+    1,0x9B,0,0xFF                    /* 120ms, stop at 140ms */
+};
+
 /* 200 frames, loop */
 static const unsigned char WL_FAR wl_rolling[] = {
     0x05, 0x9F, 0xBF, 0xDF, 0xFF, 0xE7, 0x03, 0xCE, 0x03, 0xF9, 0x03, 0xC3,
