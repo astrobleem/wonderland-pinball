@@ -12,3 +12,4 @@ wlink system windows name PINBALL.EXE file PINBALL.OBJ \
   segment class FAR_DATA readonly \
   option stack=4096,heapsize=2048,packcode=0,map=PINBALL.MAP,quiet \
   libpath "$WATCOM/lib286:$WATCOM/lib286/win"
+wrc -q -bt=windows -30 PINBALL.RC PINBALL.EXE

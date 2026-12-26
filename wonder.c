@@ -6,6 +6,9 @@
 #include "physics.h"
 #ifndef RASTER_TEST
 #include <signal.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/utsname.h>
 #include "windows/SFXPLAY.H"
 static FXPlayer sfxplayer;
@@ -50,14 +53,17 @@ static void sfx_mute(void)
 enum { C_BLACK, C_WHITE, C_BLUE, C_RED, C_GOLD, C_CYAN, C_WINE, C_COURT };
 static const GR_COLOR rgb[] = {
     GR_RGB(0,0,0), GR_RGB(255,255,255), GR_RGB(0,0,128), GR_RGB(255,0,0),
-    GR_RGB(255,255,0), GR_RGB(0,255,255), GR_RGB(128,0,0), GR_RGB(0,128,128)
+    GR_RGB(255,255,0), GR_RGB(0,255,255), GR_RGB(128,0,0), GR_RGB(128,0,128)
 };
 struct pt { int x,y; };
 struct box { int l,t,r,b; };           /* right and bottom excluded */
 struct frame { int x,y,la,ra,pln,lan,tgt,on; };
 static int w,h,rich,paused;
 static unsigned sxq[TABLE_W+1], syq[TABLE_H+1];
-static int lx[FLIP_STEPS],rx[FLIP_STEPS],ty[FLIP_STEPS];
+/* Left flipper outlines, as thick as the physics; the right one mirrors x. */
+#define BLADE_PTS 6
+static struct pt blade[FLIP_STEPS][BLADE_PTS];
+static int mirror;
 static struct box clip;
 static unsigned char plate[(MAXW/2)*MAXH];  /* 19.1 KiB worst case, four bits/px */
 static unsigned char buf[MAXW*BAND];
@@ -179,10 +185,21 @@ static void layout(int width,int height,int color)
     for(i=0;i<=TABLE_W;++i)sxq[i]=(unsigned)((long)i*(w-1)/TABLE_W);
     for(i=0;i<=TABLE_H;++i)syq[i]=(unsigned)((long)i*(h-1)/TABLE_H);
     for(i=0;i<FLIP_STEPS;++i) {
-        lx[i]=scaled(LPIV_X*Q+flipdx[i],sxq,TABLE_W);
-        rx[i]=scaled(RPIV_X*Q-flipdx[i],sxq,TABLE_W);
-        ty[i]=scaled(PIV_Y*Q+flipdy[i],syq,TABLE_H);
+        /* Half-thickness 2.5 units at the pivot, 1.5 at the tip; the blade
+           is 22 long, so 160*v/1408 is v*5/44. */
+        int dx=flipdx[i],dy=flipdy[i],j;
+        int hx=(int)((long)dx*5/44),hy=(int)((long)dy*5/44);
+        int tx=(int)((long)dx*3/44),ty=(int)((long)dy*3/44);
+        struct pt *b=blade[i];
+        b[0].x=-hy;b[0].y=hx;       b[1].x=dx-ty;b[1].y=dy+tx;
+        b[2].x=dx+tx;b[2].y=dy+ty;  b[3].x=dx+ty;b[3].y=dy-tx;
+        b[4].x=hy;b[4].y=-hx;       b[5].x=-hx;b[5].y=-hy;
+        for(j=0;j<BLADE_PTS;++j) {
+            b[j].x=scaled(LPIV_X*Q+b[j].x,sxq,TABLE_W);
+            b[j].y=scaled(PIV_Y*Q+b[j].y,syq,TABLE_H);
+        }
     }
+    mirror=UX(LPIV_X)+UX(RPIV_X);
     memset(plate,0,(size_t)stride*h);
     clip=box(0,0,w,h);in_plate=1;
     draw_static();
@@ -209,6 +226,17 @@ static struct box flipbox(int left)
 static struct box lampbox(void) {return box(UX(52),UY(43),UX(107)+1,UY(47)+1);}
 static struct box bankbox(void) {return box(UX(134)-1,UY(104),UX(134)+1,UY(133)+1);}
 static struct box plungbox(void) {return box(UX(145),UY(235),UX(155)+1,h);}
+static void flipperblade(int a,int left)
+{
+    struct pt p[BLADE_PTS];
+    int i;
+    for(i=0;i<BLADE_PTS;++i) {
+        p[i]=blade[a][i];
+        if(!left)p[i].x=mirror-p[i].x;
+    }
+    fill=C_WHITE;contour=C_WHITE;
+    polygon(p,BLADE_PTS);
+}
 static void overlay(struct frame f)
 {
     int i,l,r,t,b,x,y;
@@ -229,16 +257,8 @@ static void overlay(struct frame f)
         x=UX(150);segment(x,y,x,UY(244),rich?C_GOLD:C_WHITE);
         rect(UX(146),y,UX(155)+1,y+2,C_WHITE);
     }
-    if(overlaps(clip,flipbox(1))){
-        x=UX(LPIV_X);y=UY(PIV_Y);
-        segment(x,y,lx[f.la],ty[f.la],C_WHITE);
-        segment(x,y+1,lx[f.la],ty[f.la]+1,rich?C_CYAN:C_WHITE);
-    }
-    if(overlaps(clip,flipbox(0))){
-        x=UX(RPIV_X);y=UY(PIV_Y);
-        segment(x,y,rx[f.ra],ty[f.ra],C_WHITE);
-        segment(x,y+1,rx[f.ra],ty[f.ra]+1,rich?C_CYAN:C_WHITE);
-    }
+    if(overlaps(clip,flipbox(1)))flipperblade(f.la,1);
+    if(overlaps(clip,flipbox(0)))flipperblade(f.ra,0);
     q=ballbox(f);
     if(f.on && overlaps(clip,q)) {
         rect(q.l,q.t+1,q.r,q.b-1,C_WHITE);
@@ -414,8 +434,40 @@ static unsigned long clock_ms(void)
     gettimeofday(&tv,NULL);
     return (unsigned long)tv.tv_sec*1000UL+(unsigned long)(tv.tv_usec/1000L);
 }
+/* The best score lives in $HOME/.wonder as plain digits. No home, no file
+ * or a read-only disk just means it lasts until the program ends. */
+static int unsaved;
+static char *scorefile(void)
+{
+    static char path[64];
+    char *home=getenv("HOME");
+    if(!home||strlen(home)>sizeof path-9)return 0;
+    sprintf(path,"%s/.wonder",strcmp(home,"/")?home:"");
+    return path;
+}
+static void loadhigh(void)
+{
+    char s[12],*path=scorefile();
+    int fd,i,n;
+    long v=0;
+    if(!path||(fd=open(path,O_RDONLY))<0)return;
+    n=read(fd,s,sizeof s);close(fd);
+    for(i=0;i<n&&i<8&&s[i]>='0'&&s[i]<='9';++i)v=v*10+(s[i]-'0');
+    best=v>99999990L?99999990L:v;
+}
+static void savehigh(void)
+{
+    char s[16],*path=scorefile();
+    int fd;
+    if(!unsaved)return;
+    unsaved=0;
+    if(!path||(fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644))<0)return;
+    sprintf(s,"%ld\n",best);
+    write(fd,s,strlen(s));close(fd);
+}
 static void advance(void)
 {
+    long high=best;
     struct frame old=snapshot();
     unsigned ev=tick();
     if(sound_enabled&&fx_events(&sfxplayer,ev,state,vx>80||vx<-80||vy>80||vy<-80,psgwrite))sfx_clock=clock_ms();
@@ -424,6 +476,7 @@ static void advance(void)
     if(ev&EV_SAVE){strcpy(notice,"BALL SAVED");notice_ticks=36;}
     if(ev&EV_MULT){sprintf(notice,"MULTIPLIER X%d",mult);notice_ticks=36;}
     if((ev&EV_DRAIN)&&lastbonus>0){sprintf(notice,"BONUS %ld",lastbonus);notice_ticks=45;}
+    if((ev&EV_OVER)&&best>high){strcpy(notice,"NEW HIGH SCORE");notice_ticks=72;unsaved=1;}
     if((ev&(EV_SAVE|EV_MULT|EV_DRAIN|EV_SCORE|EV_TARGET|EV_LANE|EV_OVER|EV_LAUNCH)) || !notice_ticks)
         panel(NULL);
 }
@@ -465,6 +518,9 @@ static void gameplay(int hold)
                 if(s&&!--s)setplunger(0);
                 advance();
             }
+            /* The clock stops between games, so the notice does too. */
+            else if(!paused&&notice_ticks&&!--notice_ticks)panel(NULL);
+            if(unsaved&&state==ST_OVER&&!sfxplayer.cue)savehigh();
             next=now+STEP_MS;
             /* A slow display can overrun a tick. Always service one input
              * event before starting another tick so Q and Pause remain usable. */
@@ -557,7 +613,13 @@ int main(int argc,char **argv)
     GrMapWindow(win);GrSetFocus(win);
     /* Mapping generates the initial exposure. Do not paint it twice. */
     if(want_sound){sfx_available=sound_enabled=1;sfx_mute();sfx_clock=clock_ms();}
-    if(run)bench(run==2);else gameplay(hold);
+    if(run)bench(run==2);
+    else {
+        loadhigh();
+        gameplay(hold);
+        sfx_mute();
+        savehigh();
+    }
     sfx_mute();
     GrDestroyGC(gc);GrDestroyWindow(win);GrClose();
     return 0;

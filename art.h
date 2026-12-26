@@ -129,6 +129,23 @@ static void wonderland(void)
         }
     }
     contour = NONE;
+    /* The way out is down the rabbit hole, under white flippers. */
+    fill = gold;
+    ellipse(UX(31),UY(191),UX(118),UY(238));
+    fill = wine;
+    ellipse(UX(32),UY(192),UX(117),UY(237));
+    fill = ink;
+    ellipse(UX(35),UY(195),UX(114),UY(235));
+    tile(8,226,132,18,wine);
+    tile(145,226,11,18,ink);
+    /* Slingshot rubbers over solid bodies. */
+    fill = red;
+    for(i=0;i<2;++i) {
+        p[0].x=UX(i?126:22);p[0].y=UY(150);
+        p[1].x=UX(i?112:36);p[1].y=UY(186);
+        p[2].x=UX(i?126:22);p[2].y=UY(174);
+        polygon(p,3);
+    }
     /* Recessed lamp sockets and target cabinet preserve the black erase
        strips used by the incremental lamps/targets drawing functions. */
     boxart(130,97,15,46,gold,ink);

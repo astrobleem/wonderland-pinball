@@ -1,7 +1,8 @@
 /*
  * PHYSICS.H - table geometry, ball physics and rules for Tandy Pinball.
  *
- * Shared unchanged by the Win16 game (PINBALL.C) and the host tests
+ * The one copy of the rules: shared unchanged by the Win16 game (PINBALL.C),
+ * the native ELKS game (../wonder.c, through ../physics.h) and the tests
  * (TEST.C). Integer-only C89 for Microsoft C 6 on an 8088: no floats.
  *
  * Units: the table is 160 x 244 square "table units" with y pointing down.
@@ -421,8 +422,11 @@ static void substep(void)
 {
     int i, g, n, oldy;
 
-    moveflipper(leftkey, &lang, &lw);
-    moveflipper(rightkey, &rang, &rw);
+    /* A blade parked at the end its key asks for has nothing to compute. */
+    if (lw || lang != (leftkey ? FLIP_STEPS - 1 : 0))
+        moveflipper(leftkey, &lang, &lw);
+    if (rw || rang != (rightkey ? FLIP_STEPS - 1 : 0))
+        moveflipper(rightkey, &rang, &rw);
     if (state == ST_OVER) return;
 
     pbx = bx; pby = by; oldy = by;
@@ -468,6 +472,10 @@ static void substep(void)
       }
     }
 
+    /* Skip all three bumpers when outside their union. Once admitted,
+       still test in order: one contact can move the ball into the next. */
+    if (by >= (62-BALL_R-BUMP_R)*Q && by <= (90+BALL_R+BUMP_R)*Q &&
+        bx >= (56-BALL_R-BUMP_R)*Q && bx <= (104+BALL_R+BUMP_R)*Q)
     for (i = 0; i < 3; ++i) {
         n = contact(bumpx[i] * Q, bumpy[i] * Q, BALL_R + BUMP_R, 6, 0, 0);
         if (n >= 0) {
@@ -478,8 +486,14 @@ static void substep(void)
         }
     }
 
-    if (flipper(1) > 900) events |= EV_WALL;
-    if (flipper(0) > 900) events |= EV_WALL;
+    /* A blade extends at most 22 units from its pivot, at every angle.
+       If admitted, run both tests with the current post-contact position. */
+    if (by >= (PIV_Y-22-BALL_R-FLIP_R)*Q &&
+        by <= (PIV_Y+22+BALL_R+FLIP_R)*Q &&
+        bx >= (LPIV_X-BALL_R-FLIP_R)*Q && bx <= (RPIV_X+BALL_R+FLIP_R)*Q) {
+        if (flipper(1) > 900) events |= EV_WALL;
+        if (flipper(0) > 900) events |= EV_WALL;
+    }
 
     /* Top rollover lanes: score when the ball crosses LANE_Y going down. */
     if (oldy < LANE_Y * Q && by >= LANE_Y * Q) {
