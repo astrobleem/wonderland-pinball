@@ -2,11 +2,11 @@
 
 # Wonderland Royal Pinball
 
-**A pocket-sized pinball cabinet for Windows 3.0 and ELKS, built for 8086-class machines.**
+**A pocket-sized pinball cabinet for Windows 3.0 and ELKS, built for 8086-class machines, plus a playable full-size 3D browser edition.**
 
 Inspired by Alice's Wonderland: the Queen of Hearts, the White Rabbit's pocket watch, gilded rails, roses, playing cards, and a grinning Cheshire Cat.
 
-[**⬇ Download PINBALL.EXE**](https://raw.githubusercontent.com/astrobleem/wonderland-pinball/main/windows/PINBALL.EXE) · [Windows source](windows/) · [W16 for ELKS](https://github.com/astrobleem/elks-w16)
+[**⬇ Download PINBALL.EXE**](https://raw.githubusercontent.com/astrobleem/wonderland-pinball/main/windows/PINBALL.EXE) · [Windows source](windows/) · [W16 for ELKS](https://github.com/astrobleem/elks-w16) · [**Play 3D pinball online**](https://astrobleem.github.io/wonderland-pinball/web/)
 
 <table>
 <tr>
@@ -58,12 +58,38 @@ The final Royal game was also played in emulated VGA, EGA, CGA and native Tandy 
 
 **Tandy 1000 · 320×200×16.** Genuine emulated framebuffer capture, under real-mode Windows 3.0 with the [oemdisplay-tandy](https://github.com/astrobleem/oemdisplay-tandy) driver. On ELKS the game was also played with the matched Tandy raw-key Nano-X server and Tandy-reservation kernel: held Space, flippers, score and exit all worked. The older stock Tandy server also rendered and completed scripted gameplay; stock automatic raw-key support remains pending.
 
+## 3D arcade edition
+
+The same Wonderland theme is now a playable, original Three.js arcade machine: a narrow-body cabinet with an illuminated backglass score display, physical flippers, spring plunger, ramp, bumpers and original sound effects. Inspect the machine from any angle or switch to the play view. The 3D edition is a separate browser game, not a replacement for the 8086 builds.
+
+[**Play the 3D arcade edition online**](https://astrobleem.github.io/wonderland-pinball/web/). No downloads or installation needed.
+
+Or run locally with Node.js (no network connection required after downloading the repository):
+
+```sh
+node web/serve.mjs
+```
+
+Open **http://127.0.0.1:4173/** in a modern WebGL-capable browser. Click **New game**, hold and release Space to launch, and press A/L or the left/right arrows to operate the flippers. On touchscreens, use the on-screen buttons. [Browser edition details](web/README.md).
+
+### Physical arcade cabinet concept art
+
+These are illustrated design concepts for a hypothetical full-size physical arcade machine, **not photographs of a cabinet that has been built**. The playable 3D model is the separate browser edition above.
+
+<table>
+<tr>
+<td align="center" width="50%"><a href="concept/arcade-final-front.png"><img src="concept/arcade-final-front.png" width="640" alt="Concept art of a narrow-body ornate Wonderland arcade pinball cabinet and illuminated scoreboard"></a><br><b>Cabinet concept</b></td>
+<td align="center" width="50%"><a href="concept/arcade-final-angles.png"><img src="concept/arcade-final-angles.png" width="640" alt="Concept art illustrating the Wonderland cabinet from multiple angles"></a><br><b>Cabinet details and angles</b></td>
+</tr>
+</table>
+
 ## Source
 
-Both versions live here and share one set of physics and rules, [`windows/PHYSICS.H`](windows/PHYSICS.H). Run its regression, the raster comparison and the sound checks with `make MW=/path/to/microwindows/src test`.
+All three versions live here. The Windows and ELKS builds share one set of physics and rules, [`windows/PHYSICS.H`](windows/PHYSICS.H); `make MW=/path/to/microwindows/src test` runs their regression, raster and sound checks.
 
 - **Windows 3.0 / W16:** [`windows/`](windows/) contains the Win16 source and build scripts. Build with Microsoft C 6 and LINK4 on DOS, or use Open Watcom on Linux: `WATCOM=/path/to/open-watcom sh windows/WBUILD.SH`.
 - **Native ELKS / Nano-X:** the original native port is in the repository root. Build `make MW=/path/to/microwindows/src build/wonder` with the IA16 ELKS toolchain and a matching small-model Nano-X client library. Copy the resulting `wonder` binary to `/root/wonder` on the ELKS machine; use `wonderplay` to start it with the configured Nano-X display. This port is a separate build, not the Win16 EXE.
+- **3D browser edition:** [`web/`](web/) contains the Three.js renderer, independent physics engine, textures and original sound clips. The included local server has no npm dependencies. Three.js is vendored under its own [MIT license](web/vendor/LICENSE).
 
 ## License
 
