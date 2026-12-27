@@ -6,7 +6,7 @@
 
 Inspired by Alice's Wonderland: the Queen of Hearts, the White Rabbit's pocket watch, gilded rails, roses, playing cards, and a grinning Cheshire Cat.
 
-[**⬇ Download PINBALL.EXE**](https://raw.githubusercontent.com/astrobleem/wonderland-pinball/main/windows/PINBALL.EXE) · [Windows source](windows/) · [W16 for ELKS](https://github.com/astrobleem/elks-w16) · [**Play the 3D browser edition**](web/#play)
+[**⬇ Download PINBALL.EXE**](https://raw.githubusercontent.com/astrobleem/wonderland-pinball/main/windows/PINBALL.EXE) · [Windows source](windows/) · [W16 for ELKS](https://github.com/astrobleem/elks-w16) · [**Play 3D pinball online**](https://astrobleem.github.io/wonderland-pinball/web/)
 
 <table>
 <tr>
@@ -60,7 +60,9 @@ The final Royal game was also played in emulated VGA, EGA, CGA and native Tandy 
 
 The same Wonderland theme is now a playable, original Three.js arcade machine: a narrow-body cabinet with an illuminated backglass score display, physical flippers, spring plunger, ramp, bumpers and original sound effects. Inspect the machine from any angle or switch to the play view. The 3D edition is a separate browser game, not a replacement for the 8086 builds.
 
-Run locally with Node.js (no install or network connection required after downloading the repository):
+[**Play the 3D arcade edition online**](https://astrobleem.github.io/wonderland-pinball/web/). No downloads or installation needed.
+
+Or run locally with Node.js (no network connection required after downloading the repository):
 
 ```sh
 node web/serve.mjs

@@ -4,7 +4,9 @@ A playable Three.js arcade cabinet with a separate fixed-step pinball engine. Th
 
 ## Play
 
-Install Node.js if it is not already on your computer (Node 18 or newer). From the repository root:
+[**Play Wonderland Royal Pinball online**](https://astrobleem.github.io/wonderland-pinball/web/). No downloads or installation needed.
+
+For offline/local play, install Node.js if it is not already on your computer (Node 18 or newer). From the repository root:
 
 ```sh
 node web/serve.mjs
