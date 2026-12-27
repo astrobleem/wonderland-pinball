@@ -6,7 +6,7 @@ Drawing is budgeted for an 8088. The flippers and plunger are XORed over black, 
 
 Space starts a game; hold and release Space to plunge. A/L or the arrow keys operate the flippers, P pauses, S toggles sound when available, and Alt+F4 quits.
 
-The 32,952-byte executable embeds the original seven PSG effects. On real-mode Windows they use the original Tandy sound-device guard; with a compatible W16 sound broker, the Tandy route uses lower-pitched flipper and bumper sounds and no continuous rolling noise. PC speaker and AdLib mappings remain available through the matching broker. Pause, focus loss, S off and exit mute the active backend.
+The 33,640-byte executable embeds the original seven PSG effects. On real-mode Windows they use the original Tandy sound-device guard; with a compatible W16 sound broker, the Tandy route uses lower-pitched flipper and bumper sounds and no continuous rolling noise. PC speaker and AdLib mappings remain available through the matching broker. Pause, focus loss, S off and exit mute the active backend.
 
 The matched development W16 Tandy build completed gameplay, sound playback and a clean exit on a physical Tandy 1000 EX. Older W16 builds without the sound broker cannot supply that route.
 

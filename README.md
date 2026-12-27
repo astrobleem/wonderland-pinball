@@ -19,7 +19,7 @@ Inspired by Alice's Wonderland: the Queen of Hearts, the White Rabbit's pocket w
 
 ## Play
 
-The 32,952-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
+The 33,640-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. Copy it to your Windows 3.0 machine and run it from File Manager or Program Manager's File → Run dialog. On ELKS with [W16](https://github.com/astrobleem/elks-w16) already installed and configured, run `w16 PINBALL.EXE`.
 
 | Key | Action |
 | :--- | :--- |
@@ -29,7 +29,7 @@ The 32,952-byte **PINBALL.EXE** is a complete, standalone real-mode Win16 game. 
 | **S** | Toggle sound when a supported backend is available |
 | **Alt+F4** | Quit |
 
-Your best score is kept between sessions: in `WONDER.INI` in the Windows directory (under W16, in the directory you start the game from), or `$HOME/.wonder` for the native ELKS build. If it cannot be read or written, the scorecard says so and the old score is left alone.
+Your best score is kept between sessions: in `WONDER.INI` in the Windows directory (under W16, in the directory you start the game from), or `$HOME/.wonder` for the native ELKS build. Existing scores are read as before. New scores use append-only complete records so an interrupted short write cannot overwrite a previously valid score. If saving fails, the scorecard reports it and retries later.
 
 ### Tandy sound effects
 

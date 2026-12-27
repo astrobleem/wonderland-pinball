@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/utsname.h>
+#include <sys/stat.h>
 #include "windows/SFXPLAY.H"
 static FXPlayer sfxplayer;
 static volatile unsigned char stop_sound;
@@ -435,11 +436,8 @@ static unsigned long clock_ms(void)
     gettimeofday(&tv,NULL);
     return (unsigned long)tv.tv_sec*1000UL+(unsigned long)(tv.tv_usec/1000L);
 }
-/* The best score lives in $HOME/.wonder as plain digits. A new one is
- * written over the old text without truncating it first: scores only grow, and
- * those few bytes stay in the block the file already has, so a full or
- * read-only disk cannot cost the old one. (ELKS rename() will not replace an
- * existing file, which rules out the usual temporary-file dance.) */
+/* Read the original plain digits and append complete score records.
+ * Never truncate an existing .wonder, even on a full disk or retry. */
 static int unsaved;                     /* 1: to be written, 2: due now */
 static char scorefile[64];
 static int scorepath(void)
@@ -450,35 +448,33 @@ static int scorepath(void)
     sprintf(scorefile,"%s/.wonder",home);
     return 1;
 }
-/* 0 only if there is a score file that cannot be read. */
-static int readhigh(long *v)
+static int hs_open(int writing)
 {
-    char s[12];
-    int fd,i,n;
-    *v=0;
-    fd=open(scorefile,O_RDONLY);
-    if(fd<0)return errno==ENOENT;
-    n=read(fd,s,sizeof s);close(fd);
-    if(n<0)return 0;
-    for(i=0;i<n&&i<8&&s[i]>='0'&&s[i]<='9';++i)*v=*v*10+(s[i]-'0');
-    if(*v>99999990L)*v=99999990L;
-    return 1;
+    int fd=open(scorefile,writing?O_RDWR|O_APPEND:O_RDONLY);
+    struct stat st;
+    if(fd<0&&errno==ENOENT) {
+        if(!writing)return -2;          /* confirmed absent */
+        fd=open(scorefile,O_RDWR|O_APPEND|O_CREAT|O_EXCL,0644);
+    }
+    if(fd>=0&&writing&&(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||
+                         !(st.st_mode&0222))) {
+        close(fd);return -1;
+    }
+    return fd;
 }
-static int writehigh(void)
+static int hs_read(int fd,char *s,unsigned n){return read(fd,s,n);}
+static int hs_write(int fd,const char *s,unsigned n){return write(fd,s,n);}
+static long hs_end(int fd){return lseek(fd,0L,SEEK_END);}
+static int hs_close(int fd,int writing)
 {
-    char s[16];
-    long old;
-    int fd,n,ok;
-    if(!scorepath()||!readhigh(&old))return 0;
-    if(old>=best){best=old;return 1;}
-    n=sprintf(s,"%ld\n",best);
-    fd=open(scorefile,O_WRONLY|O_CREAT,0644);
-    if(fd<0)return 0;
-    ok=write(fd,s,n)==n;
-    if(close(fd)<0)ok=0;
-    sync();                             /* these machines just get switched off */
+    int ok=close(fd)==0;
+    if(writing)sync();                  /* these machines just get switched off */
     return ok;
 }
+#include "windows/SCOREIO.H"
+
+static int readhigh(long *v){return hs_load(v);}
+static int writehigh(void){return scorepath()&&hs_save(&best);}
 static void loadhigh(void)
 {
     if(scorepath()&&!readhigh(&best)){strcpy(notice,"HIGH NOT READ");notice_ticks=90;}

@@ -1344,7 +1344,7 @@ static int tandypsg(void)
 }
 
 /* ---- high score --------------------------------------------------------- */
-/* WONDER.INI, two lines: in the Windows directory, or under W16 in the
+/* WONDER.INI, legacy High= and appended records: in Windows, or under W16 in the
    directory it was started from. Opening any file there loads W16's document
    bank, so ask DOS whether the file exists first: that is always resident. */
 #define INI_MAX 96
@@ -1362,66 +1362,52 @@ static void inipath(void)
     lstrcpy(ini+n,"WONDER.INI");
 }
 
+/* 1 exists, 0 confirmed file-not-found, -1 other DOS error. Never
+   mistake an inaccessible existing file for a missing one to create. */
 static int inifound(void)
 {
     char *p=ini;
-    int found=0;
+    int found=-1;
     _asm {
         mov  dx,p
         mov  ax,4300h
         int  21h
-        jc   absent
+        jnc  present
+        cmp  ax,2
+        jne  done
+        mov  found,0
+        jmp  done
+    present:
         mov  found,1
-    absent:
+    done:
     }
     return found;
 }
 
-/* The stored score, 0 if there is none. Returns 0 only when there is a file
-   that could not be read, which must never be mistaken for no score. */
-static int readhigh(long *v)
+static int hs_open(int writing)
 {
-    static char key[]="high";
-    char s[INI_MAX],*p;
-    int f,n,i;
-    *v=0;
-    if(!inifound()) return 1;
-    f=_lopen(ini,OF_READ);
-    if(f==-1) return 0;
-    n=_lread(f,s,INI_MAX-1);
-    _lclose(f);
-    if(n<0 || n>=INI_MAX) return 0;
-    s[n]=0;
-    for(p=s;*p;) {
-        while(*p==' ') ++p;
-        for(i=0;i<4 && (*p|32)==key[i];++i) ++p;
-        while(*p==' ') ++p;
-        if(i==4 && *p=='=') {
-            do ++p; while(*p==' ');
-            for(i=0;i<8 && *p>='0' && *p<='9';++i) *v=*v*10+(*p++-'0');
-            if(*v>99999990L) *v=99999990L;
-            return 1;
-        }
-        while(*p && *p++!='\n') ;
+    int found=inifound();
+    if(found<0)return -1;
+    if(!found) {
+        if(!writing)return -2;          /* no optional file bank at startup */
+        /* _lcreat is used ONLY for a confirmed absent file. */
+        return _lcreat(ini,0);
     }
-    return 1;
+    return _lopen(ini,writing?OF_READWRITE|OF_SHARE_EXCLUSIVE:OF_READ);
 }
-
-/* Written over the old text without truncating it first. The score only ever
-   grows, so a write that fails outright leaves the old one readable. */
-static int writehigh(void)
+static int hs_read(int fd,char *s,unsigned n){return (int)_lread(fd,s,n);}
+static int hs_write(int fd,const char *s,unsigned n){return (int)_lwrite(fd,s,n);}
+static long hs_end(int fd){return _llseek(fd,0L,SEEK_END);}
+static int hs_close(int fd,int writing)
 {
-    char s[40];
-    long old;
-    int f,n,ok;
-    if(!readhigh(&old)) return 0;
-    if(old>=best) {best=old;return 1;}  /* missed at startup: keep it     */
-    n=wsprintf(s,"[Royal Pinball]\r\nHigh=%ld\r\n",best);
-    f=inifound()?_lopen(ini,OF_READWRITE):_lcreat(ini,0);
-    if(f==-1) return 0;
-    ok=_lwrite(f,s,n)==n;
-    return _lclose(f)==0 && ok;
+    (void)writing;
+    return _lclose(fd)==0;
 }
+#define HS_INI
+#include "SCOREIO.H"
+
+static int readhigh(long *v){return hs_load(v);}
+static int writehigh(void){return hs_save(&best);}
 
 static void loadhigh(void)
 {
