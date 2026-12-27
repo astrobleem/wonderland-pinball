@@ -20,6 +20,7 @@ Alternatively, any static HTTP server can serve this directory; no build is requ
 - **A / Left Arrow** and **L / Right Arrow** control the flippers.
 - Hold **Space** to charge the plunger, then release to shoot.
 - **P** pauses; touch players can hold the on-screen flipper and launch controls.
+- On an iPhone or other compact touch display, the playfield automatically fills the available space, with large independent flippers and a hold-and-release launch button. **Options** opens camera and sound controls. The lightweight mobile rendering path retains the same game physics and original sound effects.
 - Drag to orbit, scroll/pinch to zoom, right-drag to pan; camera presets show any side of the cabinet.
 - Use the sound toggle and volume slider. The original six event-driven Wonderland sound effects play in response to the game. No continuous rolling loop is enabled.
 
