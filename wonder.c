@@ -7,6 +7,7 @@
 #ifndef RASTER_TEST
 #include <signal.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/utsname.h>
@@ -434,36 +435,59 @@ static unsigned long clock_ms(void)
     gettimeofday(&tv,NULL);
     return (unsigned long)tv.tv_sec*1000UL+(unsigned long)(tv.tv_usec/1000L);
 }
-/* The best score lives in $HOME/.wonder as plain digits. No home, no file
- * or a read-only disk just means it lasts until the program ends. */
-static int unsaved;
-static char *scorefile(void)
+/* The best score lives in $HOME/.wonder as plain digits. A new one is
+ * written over the old text without truncating it first: scores only grow, and
+ * those few bytes stay in the block the file already has, so a full or
+ * read-only disk cannot cost the old one. (ELKS rename() will not replace an
+ * existing file, which rules out the usual temporary-file dance.) */
+static int unsaved;                     /* 1: to be written, 2: due now */
+static char scorefile[64];
+static int scorepath(void)
 {
-    static char path[64];
     char *home=getenv("HOME");
-    if(!home||strlen(home)>sizeof path-9)return 0;
-    sprintf(path,"%s/.wonder",strcmp(home,"/")?home:"");
-    return path;
+    if(!home||strlen(home)>sizeof scorefile-9)return 0;
+    if(!strcmp(home,"/"))home="";
+    sprintf(scorefile,"%s/.wonder",home);
+    return 1;
+}
+/* 0 only if there is a score file that cannot be read. */
+static int readhigh(long *v)
+{
+    char s[12];
+    int fd,i,n;
+    *v=0;
+    fd=open(scorefile,O_RDONLY);
+    if(fd<0)return errno==ENOENT;
+    n=read(fd,s,sizeof s);close(fd);
+    if(n<0)return 0;
+    for(i=0;i<n&&i<8&&s[i]>='0'&&s[i]<='9';++i)*v=*v*10+(s[i]-'0');
+    if(*v>99999990L)*v=99999990L;
+    return 1;
+}
+static int writehigh(void)
+{
+    char s[16];
+    long old;
+    int fd,n,ok;
+    if(!scorepath()||!readhigh(&old))return 0;
+    if(old>=best){best=old;return 1;}
+    n=sprintf(s,"%ld\n",best);
+    fd=open(scorefile,O_WRONLY|O_CREAT,0644);
+    if(fd<0)return 0;
+    ok=write(fd,s,n)==n;
+    if(close(fd)<0)ok=0;
+    sync();                             /* these machines just get switched off */
+    return ok;
 }
 static void loadhigh(void)
 {
-    char s[12],*path=scorefile();
-    int fd,i,n;
-    long v=0;
-    if(!path||(fd=open(path,O_RDONLY))<0)return;
-    n=read(fd,s,sizeof s);close(fd);
-    for(i=0;i<n&&i<8&&s[i]>='0'&&s[i]<='9';++i)v=v*10+(s[i]-'0');
-    best=v>99999990L?99999990L:v;
+    if(scorepath()&&!readhigh(&best)){strcpy(notice,"HIGH NOT READ");notice_ticks=90;}
 }
 static void savehigh(void)
 {
-    char s[16],*path=scorefile();
-    int fd;
     if(!unsaved)return;
-    unsaved=0;
-    if(!path||(fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644))<0)return;
-    sprintf(s,"%ld\n",best);
-    write(fd,s,strlen(s));close(fd);
+    unsaved=!writehigh();
+    if(unsaved){strcpy(notice,"NOT SAVED");notice_ticks=90;}
 }
 static void advance(void)
 {
@@ -476,7 +500,8 @@ static void advance(void)
     if(ev&EV_SAVE){strcpy(notice,"BALL SAVED");notice_ticks=36;}
     if(ev&EV_MULT){sprintf(notice,"MULTIPLIER X%d",mult);notice_ticks=36;}
     if((ev&EV_DRAIN)&&lastbonus>0){sprintf(notice,"BONUS %ld",lastbonus);notice_ticks=45;}
-    if((ev&EV_OVER)&&best>high){strcpy(notice,"NEW HIGH SCORE");notice_ticks=72;unsaved=1;}
+    if((ev&EV_OVER)&&best>high){strcpy(notice,"NEW HIGH SCORE");notice_ticks=72;unsaved=2;}
+    else if((ev&EV_OVER)&&unsaved)unsaved=2;
     if((ev&(EV_SAVE|EV_MULT|EV_DRAIN|EV_SCORE|EV_TARGET|EV_LANE|EV_OVER|EV_LAUNCH)) || !notice_ticks)
         panel(NULL);
 }
@@ -520,7 +545,7 @@ static void gameplay(int hold)
             }
             /* The clock stops between games, so the notice does too. */
             else if(!paused&&notice_ticks&&!--notice_ticks)panel(NULL);
-            if(unsaved&&state==ST_OVER&&!sfxplayer.cue)savehigh();
+            if(unsaved==2&&state==ST_OVER&&!notice_ticks&&!sfxplayer.cue){savehigh();panel(NULL);}
             next=now+STEP_MS;
             /* A slow display can overrun a tick. Always service one input
              * event before starting another tick so Q and Pause remain usable. */
