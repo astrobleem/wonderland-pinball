@@ -1,1 +1,6 @@
 /build/
+windows/*.OBJ
+windows/*.MAP
+windows/*.RES
+windows/*.res
+windows/BUILD.LOG
